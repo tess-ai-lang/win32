@@ -1,0 +1,552 @@
+// Tess.Win32 共享辅助模块（平台无关纯逻辑层）
+//
+// 本模块只包含与平台无关的纯逻辑：窗口类/消息/矩形的原生布局常量、样式与消息常量、
+// 错误消息构造与判定、UTF-8 ↔ UTF-16 转换、原生内存读写辅助。
+// 不声明任何 extern 符号，供 win.tess / posix.tess（平台后端）、window.tess（封装层）
+// 与根导出层 tess.win32.tess 共用，可被 tessc test 直接单测。
+
+import std::string;
+
+// ---- 错误类别前缀 ----
+
+pub const KIND_INVALID_ARGUMENT: String = "invalid argument";
+pub const KIND_WIN32_ERROR: String = "win32 error";
+pub const KIND_NOT_SUPPORTED: String = "not supported";
+pub const KIND_OUT_OF_MEMORY: String = "out of memory";
+pub const KIND_CLOSED: String = "closed";
+
+// ---- WNDCLASSEXW 布局（Windows x86-64，80 字节） ----
+
+pub const WNDCLASSEX_SIZE: Int = 80;
+pub const WNDCLASSEX_OFF_CB_SIZE: Int = 0;
+pub const WNDCLASSEX_OFF_STYLE: Int = 4;
+pub const WNDCLASSEX_OFF_WNDPROC: Int = 8;
+pub const WNDCLASSEX_OFF_CLS_EXTRA: Int = 16;
+pub const WNDCLASSEX_OFF_WND_EXTRA: Int = 20;
+pub const WNDCLASSEX_OFF_INSTANCE: Int = 24;
+pub const WNDCLASSEX_OFF_ICON: Int = 32;
+pub const WNDCLASSEX_OFF_CURSOR: Int = 40;
+pub const WNDCLASSEX_OFF_BACKGROUND: Int = 48;
+pub const WNDCLASSEX_OFF_MENU: Int = 56;
+pub const WNDCLASSEX_OFF_CLASS_NAME: Int = 64;
+pub const WNDCLASSEX_OFF_ICON_SMALL: Int = 72;
+
+// ---- MSG 布局（Windows x86-64，48 字节） ----
+
+pub const MSG_SIZE: Int = 48;
+pub const MSG_OFF_HWND: Int = 0;
+pub const MSG_OFF_MESSAGE: Int = 8;
+pub const MSG_OFF_WPARAM: Int = 16;
+pub const MSG_OFF_LPARAM: Int = 24;
+pub const MSG_OFF_TIME: Int = 32;
+pub const MSG_OFF_POINT_X: Int = 36;
+pub const MSG_OFF_POINT_Y: Int = 40;
+
+// ---- RECT 布局（Windows x86-64，16 字节） ----
+
+pub const RECT_SIZE: Int = 16;
+pub const RECT_OFF_LEFT: Int = 0;
+pub const RECT_OFF_TOP: Int = 4;
+pub const RECT_OFF_RIGHT: Int = 8;
+pub const RECT_OFF_BOTTOM: Int = 12;
+
+// ---- 消息块（封装层返回给宿主的控制块）布局 ----
+// [0..48) MSG；[48..56) 消息状态码；总长 56 字节。
+pub const MSG_BLOCK_SIZE: Int = 56;
+pub const MSG_BLOCK_OFF_STATUS: Int = 48;
+
+// 消息状态码：从队列取到一条消息。
+pub const MSG_STATUS_OK: Int = 1;
+
+// ---- 窗口样式 ----
+
+pub const WS_OVERLAPPED: Int = 0x00000000;
+pub const WS_CAPTION: Int = 0x00C00000;
+pub const WS_SYSMENU: Int = 0x00080000;
+pub const WS_MINIMIZEBOX: Int = 0x00020000;
+pub const WS_THICKFRAME: Int = 0x00040000;
+pub const WS_OVERLAPPEDWINDOW: Int = 0x00CF0000;
+pub const WS_VISIBLE: Int = 0x10000000;
+pub const WS_CHILD: Int = 0x40000000;
+pub const WS_TABSTOP: Int = 0x00010000;
+pub const WS_BORDER: Int = 0x00800000;
+
+// 子控件基础样式：WS_CHILD | WS_VISIBLE。
+pub const CHILD_STYLE: Int = 0x50000000;
+
+// ---- ShowWindow 命令 ----
+
+pub const SW_HIDE: Int = 0;
+pub const SW_SHOWNORMAL: Int = 1;
+pub const SW_SHOW: Int = 5;
+
+// ---- 窗口消息 ----
+
+pub const WM_DESTROY: Int = 0x0002;
+pub const WM_SIZE: Int = 0x0005;
+pub const WM_PAINT: Int = 0x000F;
+pub const WM_CLOSE: Int = 0x0010;
+pub const WM_QUIT: Int = 0x0012;
+pub const WM_KEYDOWN: Int = 0x0100;
+pub const WM_COMMAND: Int = 0x0111;
+pub const WM_TIMER: Int = 0x0113;
+
+// ---- PeekMessage 参数 ----
+
+pub const PM_REMOVE: Int = 1;
+
+// ---- MessageBox 标志 ----
+
+pub const MB_OK: Int = 0;
+pub const MB_OKCANCEL: Int = 1;
+pub const MB_YESNO: Int = 4;
+pub const MB_ICONERROR: Int = 0x10;
+pub const MB_ICONWARNING: Int = 0x30;
+pub const MB_ICONINFORMATION: Int = 0x40;
+
+// ---- 光标与系统画刷 ----
+
+pub const IDC_ARROW: Int = 32512;
+
+// WNDCLASSEXW.hbrBackground 传入 (COLOR_WINDOW + 1) 使用系统窗口背景画刷。
+pub const COLOR_WINDOW_BRUSH: Int = 6;
+
+// ---- 标准控件种类代码 ----
+
+pub const CONTROL_NONE: Int = 0;
+pub const CONTROL_BUTTON: Int = 1;
+pub const CONTROL_LABEL: Int = 2;
+pub const CONTROL_EDIT: Int = 3;
+pub const CONTROL_CHECKBOX: Int = 4;
+
+// ---- 系统度量索引 ----
+
+pub const SM_CXSCREEN: Int = 0;
+pub const SM_CYSCREEN: Int = 1;
+
+// ---- 错误消息 ----
+
+/// 构造带统一类别前缀的错误消息：`{kind}: {detail}`。
+pub fn error_message(kind: String, detail: String) -> String {
+    return kind + ": " + detail;
+}
+
+/// 参数非法错误消息。
+pub fn invalid_argument_message(detail: String) -> String {
+    return error_message("invalid argument", detail);
+}
+
+/// Win32 调用失败错误消息：`win32 error: {api} failed (code {code})`。
+pub fn win32_failed_message(api: String, code: Int) -> String {
+    return error_message("win32 error", format("{} failed (code {})", api, code));
+}
+
+/// 平台不支持错误消息。
+pub fn not_supported_message(api: String) -> String {
+    return error_message("not supported", api + " is only available on Windows x64");
+}
+
+/// 原生内存分配失败错误消息。
+pub fn out_of_memory_message() -> String {
+    return error_message("out of memory", "native allocation failed");
+}
+
+/// 窗口句柄已失效错误消息。
+pub fn closed_message(label: String) -> String {
+    return error_message("closed", label + " is not a valid window handle");
+}
+
+// ---- 错误判定 ----
+
+/// 消息是否带有指定类别前缀（`{kind}: `）。
+pub fn is_error_kind(message: &String, kind: &String) -> Bool {
+    let prefix_len = kind.len();
+    if (message.len() < prefix_len + 2) {
+        return false;
+    }
+    let prefix = kind.to_string();
+    if (!message.starts_with(prefix)) {
+        return false;
+    }
+    let local = message.to_string();
+    return string::byte_at(local, prefix_len) == 58 && string::byte_at(local, prefix_len + 1) == 32;
+}
+
+/// 是否为参数非法错误。
+pub fn is_invalid_argument(message: &String) -> Bool {
+    let kind = "invalid argument";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为 Win32 调用失败错误。
+pub fn is_win32_error(message: &String) -> Bool {
+    let kind = "win32 error";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为平台不支持错误。
+pub fn is_not_supported(message: &String) -> Bool {
+    let kind = "not supported";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为内存分配失败错误。
+pub fn is_out_of_memory(message: &String) -> Bool {
+    let kind = "out of memory";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为窗口句柄失效错误。
+pub fn is_closed(message: &String) -> Bool {
+    let kind = "closed";
+    return is_error_kind(message, &kind);
+}
+
+// ---- 数值与颜色 ----
+
+/// 将 C `int`（32 位有符号）返回值还原为有符号 Int。
+/// Windows x64 下 32 位返回值只保证 EAX，高 32 位被清零，-1 会变成 4294967295。
+pub fn sign_extend_i32(value: Int) -> Int {
+    let low = value & 0xFFFFFFFF;
+    if ((low & 0x80000000) != 0) {
+        return low - 0x100000000;
+    }
+    return low;
+}
+
+/// 构造 Win32 COLORREF（0x00BBGGRR），各通道按低 8 位取值。
+pub fn rgb(red: Int, green: Int, blue: Int) -> Int {
+    return ((red & 0xFF) | ((green & 0xFF) << 8) | ((blue & 0xFF) << 16));
+}
+
+// ---- 控件种类映射 ----
+
+/// 控件种类名转代码：`button` / `label` / `edit` / `checkbox`，未知返回 `CONTROL_NONE`。
+pub fn control_kind_code(kind: &String) -> Int {
+    let name = kind.to_string();
+    if (name == "button") {
+        return CONTROL_BUTTON;
+    }
+    if (name == "label") {
+        return CONTROL_LABEL;
+    }
+    if (name == "edit") {
+        return CONTROL_EDIT;
+    }
+    if (name == "checkbox") {
+        return CONTROL_CHECKBOX;
+    }
+    return CONTROL_NONE;
+}
+
+/// 控件种类代码转 Win32 预定义窗口类名；未知返回空串。
+pub fn control_class_name(code: Int) -> String {
+    if (code == CONTROL_BUTTON) {
+        return "BUTTON";
+    }
+    if (code == CONTROL_LABEL) {
+        return "STATIC";
+    }
+    if (code == CONTROL_EDIT) {
+        return "EDIT";
+    }
+    if (code == CONTROL_CHECKBOX) {
+        return "BUTTON";
+    }
+    return "";
+}
+
+/// 控件种类代码对应的子窗口样式（不含 WS_CHILD | WS_VISIBLE）。
+pub fn control_extra_style(code: Int) -> Int {
+    if (code == CONTROL_BUTTON) {
+        return WS_TABSTOP;
+    }
+    if (code == CONTROL_CHECKBOX) {
+        return WS_TABSTOP;
+    }
+    if (code == CONTROL_EDIT) {
+        return WS_TABSTOP;
+    }
+    return 0;
+}
+
+// ---- 原生内存辅助（unsafe 内建封装，尽量小的 unsafe 块） ----
+
+/// 读取原生内存中的一个无符号字节。
+pub fn load_u8_at(ptr: Int, offset: Int) -> Int {
+    var value: Int = 0;
+    unsafe {
+        value = load_u8(ptr + offset);
+    };
+    return value & 0xFF;
+}
+
+/// 写入原生内存中的一个字节（只保留低 8 位）。
+pub fn store_u8_at(ptr: Int, offset: Int, value: Int) -> Unit {
+    unsafe {
+        store_u8(ptr + offset, value & 0xFF);
+    };
+    return;
+}
+
+/// 读取 8 字节指针/整数（小端宿主 x86-64）。
+pub fn load_ptr(ptr: Int, offset: Int) -> Int {
+    var value: Int = 0;
+    unsafe {
+        value = load_i64(ptr + offset);
+    };
+    return value;
+}
+
+/// 写入 8 字节指针/整数。
+pub fn store_ptr(ptr: Int, offset: Int, value: Int) -> Unit {
+    unsafe {
+        store_i64(ptr + offset, value);
+    };
+    return;
+}
+
+/// 读取 16 位小端整数。
+pub fn load_u16_le(ptr: Int, offset: Int) -> Int {
+    return load_u8_at(ptr, offset) | (load_u8_at(ptr, offset + 1) << 8);
+}
+
+/// 写入 16 位小端整数。
+pub fn store_u16_le(ptr: Int, offset: Int, value: Int) -> Unit {
+    store_u8_at(ptr, offset, value & 0xFF);
+    store_u8_at(ptr, offset + 1, (value >> 8) & 0xFF);
+    return;
+}
+
+/// 读取 32 位小端整数。
+pub fn load_u32_le(ptr: Int, offset: Int) -> Int {
+    return load_u8_at(ptr, offset) | (load_u8_at(ptr, offset + 1) << 8) | (load_u8_at(ptr, offset + 2) << 16) | (load_u8_at(ptr, offset + 3) << 24);
+}
+
+/// 写入 32 位小端整数。
+pub fn store_u32_le(ptr: Int, offset: Int, value: Int) -> Unit {
+    store_u8_at(ptr, offset, value & 0xFF);
+    store_u8_at(ptr, offset + 1, (value >> 8) & 0xFF);
+    store_u8_at(ptr, offset + 2, (value >> 16) & 0xFF);
+    store_u8_at(ptr, offset + 3, (value >> 24) & 0xFF);
+    return;
+}
+
+/// 将原生缓冲区清零（`memset(ptr, 0, size)`）。
+pub fn mem_zero(ptr: Int, size: Int) -> Unit {
+    if (size <= 0) {
+        return;
+    }
+    unsafe {
+        memset(ptr, 0, size);
+    };
+    return;
+}
+
+/// 将 UTF-16 码元数组以 NUL 终止形式写入原生缓冲，返回码元个数（不含 NUL）。
+pub fn write_utf16_cstr(ptr: Int, units: &[UInt16]) -> Int {
+    let n = units.len();
+    var i = 0;
+    while (i < n) {
+        store_u16_le(ptr, i * 2, units[i] as Int);
+        i += 1;
+    }
+    store_u16_le(ptr, n * 2, 0);
+    return n;
+}
+
+/// 从 NUL 终止的 UTF-16 原生缓冲读取最多 `max_units` 个码元并解码为 UTF-8 字符串。
+pub fn read_utf16_text(ptr: Int, max_units: Int) -> String {
+    var units: [UInt16] = [];
+    var i = 0;
+    var stop = false;
+    while (i < max_units && !stop) {
+        let unit = load_u16_le(ptr, i * 2);
+        if (unit == 0) {
+            stop = true;
+        } else {
+            units.push(unit as UInt16);
+            i += 1;
+        }
+    }
+    return utf16_to_utf8(&units);
+}
+
+// ---- UTF-8 ↔ UTF-16 ----
+
+/// 计算字符串编码为 UTF-16 后所需的码元个数（不含 NUL 终止符）。
+pub fn utf16_length(text: &String) -> Int {
+    let units = utf8_to_utf16(text.to_string());
+    return units.len();
+}
+
+/// 将 UTF-8 字符串解码为 UTF-16 码元数组；非法序列替换为 U+FFFD，辅助平面字符拆为代理对。
+pub fn utf8_to_utf16(text: String) -> [UInt16] {
+    var out: [UInt16] = [];
+    let n = text.len();
+    var i = 0;
+    while (i < n) {
+        let b0 = string::byte_at(text, i);
+        var need = 1;
+        var cp = b0;
+        if (b0 < 0x80) {
+            need = 1;
+            cp = b0;
+        } else if (b0 >= 0xF0 && b0 <= 0xF7) {
+            need = 4;
+            cp = b0 & 0x07;
+        } else if (b0 >= 0xE0) {
+            need = 3;
+            cp = b0 & 0x0F;
+        } else if (b0 >= 0xC0) {
+            need = 2;
+            cp = b0 & 0x1F;
+        } else {
+            need = 1;
+            cp = 0xFFFD;
+        }
+        var valid = true;
+        if (i + need > n) {
+            valid = false;
+        }
+        if (valid && need > 1) {
+            var k = 1;
+            while (k < need) {
+                let bx = string::byte_at(text, i + k);
+                if ((bx & 0xC0) != 0x80) {
+                    valid = false;
+                    break;
+                }
+                cp = (cp << 6) | (bx & 0x3F);
+                k += 1;
+            }
+        }
+        if (!valid) {
+            need = 1;
+            cp = 0xFFFD;
+        }
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            cp = 0xFFFD;
+        }
+        if (cp >= 0x10000) {
+            let v = cp - 0x10000;
+            let high = 0xD800 + (v >> 10);
+            let low = 0xDC00 + (v & 0x3FF);
+            out.push(high as UInt16);
+            out.push(low as UInt16);
+        } else {
+            out.push(cp as UInt16);
+        }
+        i += need;
+    }
+    return out;
+}
+
+/// 将 UTF-16 码元数组解码为 UTF-8 字符串；孤立代理项与非法码点替换为 U+FFFD。
+pub fn utf16_to_utf8(units: &[UInt16]) -> String {
+    var bytes: [UInt8] = [];
+    let n = units.len();
+    var i = 0;
+    while (i < n) {
+        var cp = units[i] as Int;
+        i += 1;
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            var low = 0;
+            if (i < n) {
+                low = units[i] as Int;
+            }
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                i += 1;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+        if (cp < 0x80) {
+            bytes.push(cp as UInt8);
+        } else if (cp < 0x800) {
+            bytes.push((0xC0 | (cp >> 6)) as UInt8);
+            bytes.push((0x80 | (cp & 0x3F)) as UInt8);
+        } else if (cp < 0x10000) {
+            bytes.push((0xE0 | (cp >> 12)) as UInt8);
+            bytes.push((0x80 | ((cp >> 6) & 0x3F)) as UInt8);
+            bytes.push((0x80 | (cp & 0x3F)) as UInt8);
+        } else {
+            bytes.push((0xF0 | (cp >> 18)) as UInt8);
+            bytes.push((0x80 | ((cp >> 12) & 0x3F)) as UInt8);
+            bytes.push((0x80 | ((cp >> 6) & 0x3F)) as UInt8);
+            bytes.push((0x80 | (cp & 0x3F)) as UInt8);
+        }
+    }
+    return bytes_to_string(&bytes);
+}
+
+/// 将字节数组按 UTF-8 解码为字符串；非法字节序列替换为 U+FFFD。
+pub fn bytes_to_string(bytes: &[UInt8]) -> String {
+    var out = "";
+    let n = bytes.len();
+    var i = 0;
+    while (i < n) {
+        let b0 = bytes[i] as Int;
+        var need = 1;
+        var cp = b0;
+        if (b0 < 0x80) {
+            need = 1;
+            cp = b0;
+        } else if (b0 >= 0xF0 && b0 <= 0xF7) {
+            need = 4;
+            cp = b0 & 0x07;
+        } else if (b0 >= 0xE0) {
+            need = 3;
+            cp = b0 & 0x0F;
+        } else if (b0 >= 0xC0) {
+            need = 2;
+            cp = b0 & 0x1F;
+        } else {
+            need = 1;
+            cp = 0xFFFD;
+        }
+        var valid = true;
+        if (i + need > n) {
+            valid = false;
+        }
+        if (valid && need > 1) {
+            var k = 1;
+            while (k < need) {
+                let bx = bytes[i + k] as Int;
+                if ((bx & 0xC0) != 0x80) {
+                    valid = false;
+                    break;
+                }
+                cp = (cp << 6) | (bx & 0x3F);
+                k += 1;
+            }
+        }
+        if (!valid) {
+            need = 1;
+            cp = 0xFFFD;
+        }
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            cp = 0xFFFD;
+        }
+        out = out + format("{}", cp as Char);
+        i += need;
+    }
+    return out;
+}
+
+/// 将字符串按 UTF-8 字节展开为字节数组。
+pub fn string_to_bytes(text: &String) -> [UInt8] {
+    let source = text.to_string();
+    var out: [UInt8] = [];
+    let n = source.len();
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(source, i);
+        out.push(b as UInt8);
+        i += 1;
+    }
+    return out;
+}

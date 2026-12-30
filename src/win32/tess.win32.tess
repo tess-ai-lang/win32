@@ -1,0 +1,295 @@
+// Tess.Win32 L2 插件根模块（多文件插件源码，直接维护）
+//
+// 本文件与同目录的 win32.tess（纯逻辑层）、window.tess（封装层）、
+// win.tess / posix.tess（平台后端）共同构成 L2 插件源码：作为 [lib] root 与独立
+// .tlb 插件库的构建入口；版本（package_version）与平台（package_platform）字面量
+// 在本文件内直接维护。
+// 平台后端：源码默认 import "win.tess"；POSIX 构建时由 build.ps1 在系统临时目录
+// 用 posix.tess 覆盖 win.tess 并同步平台字面量后编译，源码不维护重复后端副本。
+// 约定：
+// - 导出函数通过 win32:: / window:: 限定调用底层实现；
+// - 导出函数签名须满足 L2 插件的 FFI 安全类型集；
+// - `&String` / `&[UInt16]` 参数先复制（或直接借用只读）后下传；
+// - 窗体（HWND）、消息块（原生内存地址）均以 Int 表示，0 或失效句柄返回 `closed: ...` 错误。
+
+import "win32.tess" as w;
+import "window.tess" as window;
+
+// ---- 导出：元数据 ----
+
+/// 组件包名称。
+pub fn package_name() -> String {
+    return "tess.win32";
+}
+
+/// 组件包版本（本文件内直接维护）。
+pub fn package_version() -> String {
+    return "0.1.0";
+}
+
+/// 组件包目标平台（本文件内直接维护）。
+pub fn package_platform() -> String {
+    return "win-x64";
+}
+
+/// 当前宿主平台标签（`windows` / `posix`）。
+pub fn current_platform() -> String {
+    if (window::is_supported()) {
+        return "windows";
+    }
+    return "posix";
+}
+
+/// 当前平台是否支持 Win32 窗体能力（仅 Windows x64 为 true）。
+pub fn is_platform_supported() -> Bool {
+    return window::is_supported();
+}
+
+/// 默认顶层窗体样式（WS_OVERLAPPEDWINDOW）。
+pub fn default_window_style() -> Int {
+    return w::WS_OVERLAPPEDWINDOW;
+}
+
+/// 默认显示命令（SW_SHOW）。
+pub fn default_show_command() -> Int {
+    return w::SW_SHOW;
+}
+
+/// 关闭消息编号（WM_CLOSE）。
+pub fn message_close() -> Int {
+    return w::WM_CLOSE;
+}
+
+/// 销毁消息编号（WM_DESTROY）。
+pub fn message_destroy() -> Int {
+    return w::WM_DESTROY;
+}
+
+/// 退出消息编号（WM_QUIT）。
+pub fn message_quit() -> Int {
+    return w::WM_QUIT;
+}
+
+// ---- 导出：错误判定 ----
+
+/// 消息是否带有指定类别前缀（`{kind}: `）。
+pub fn is_error_kind(message: &String, kind: &String) -> Bool {
+    return w::is_error_kind(message, kind);
+}
+
+/// 是否为参数非法错误。
+pub fn is_invalid_argument(message: &String) -> Bool {
+    return w::is_invalid_argument(message);
+}
+
+/// 是否为 Win32 调用失败错误。
+pub fn is_win32_error(message: &String) -> Bool {
+    return w::is_win32_error(message);
+}
+
+/// 是否为平台不支持错误。
+pub fn is_not_supported(message: &String) -> Bool {
+    return w::is_not_supported(message);
+}
+
+/// 是否为内存分配失败错误。
+pub fn is_out_of_memory(message: &String) -> Bool {
+    return w::is_out_of_memory(message);
+}
+
+/// 是否为窗口句柄失效错误。
+pub fn is_closed(message: &String) -> Bool {
+    return w::is_closed(message);
+}
+
+// ---- 导出：工具 ----
+
+/// 构造 Win32 COLORREF（0x00BBGGRR），各通道按低 8 位取值。
+pub fn rgb(red: Int, green: Int, blue: Int) -> Int {
+    return w::rgb(red, green, blue);
+}
+
+/// 字符串编码为 UTF-16 后所需的码元个数（不含 NUL），用于估算宽字符缓冲大小。
+pub fn utf16_length(text: &String) -> Int {
+    return w::utf16_length(text);
+}
+
+/// 主屏宽度（像素）；非 Windows 返回 0。
+pub fn screen_width() -> Int {
+    return window::screen_width();
+}
+
+/// 主屏高度（像素）；非 Windows 返回 0。
+pub fn screen_height() -> Int {
+    return window::screen_height();
+}
+
+// ---- 导出：窗口类与窗体 ----
+
+/// 注册窗口类（DefWindowProcW 窗口过程 + 系统窗口背景画刷），返回类原子（> 0）。
+pub fn register_class(class_name: &String) -> Result<Int, Error> {
+    let name = class_name.to_string();
+    return window::register_class(name);
+}
+
+/// 注销窗口类。
+pub fn unregister_class(class_name: &String) -> Result<Unit, Error> {
+    let name = class_name.to_string();
+    return window::unregister_class(name);
+}
+
+/// 创建顶层窗体，返回 HWND（> 0）。
+/// `style` 传 `default_window_style()` 得到标准可缩放重叠窗体；
+/// `x` / `y` 可传 `0x80000000`（CW_USEDEFAULT）由系统决定位置。
+pub fn create_window(class_name: &String, title: &String, x: Int, y: Int, width: Int, height: Int, style: Int) -> Result<Int, Error> {
+    let name = class_name.to_string();
+    let caption = title.to_string();
+    return window::create_window(name, caption, x, y, width, height, style);
+}
+
+/// 销毁窗体。
+pub fn destroy_window(hwnd: Int) -> Result<Unit, Error> {
+    return window::destroy_window(hwnd);
+}
+
+/// 销毁窗体并向线程消息队列投递 WM_QUIT（结束 `window_run` 循环并返回 `exit_code`）。
+pub fn quit_window(hwnd: Int, exit_code: Int) -> Result<Unit, Error> {
+    return window::quit_window(hwnd, exit_code);
+}
+
+/// 显示窗体（`cmd_show` 用 `default_show_command()` 即 SW_SHOW）。
+pub fn show_window(hwnd: Int, cmd_show: Int) -> Result<Unit, Error> {
+    return window::show_window(hwnd, cmd_show);
+}
+
+/// 立即重绘窗体客户区。
+pub fn update_window(hwnd: Int) -> Result<Unit, Error> {
+    return window::update_window(hwnd);
+}
+
+/// 句柄是否为仍有效的窗体/控件。
+pub fn is_window(hwnd: Int) -> Bool {
+    return window::is_window(hwnd);
+}
+
+/// 设置窗体或控件文本（SetWindowTextW）。
+pub fn set_title(hwnd: Int, title: &String) -> Result<Unit, Error> {
+    let caption = title.to_string();
+    return window::set_text(hwnd, caption);
+}
+
+/// 读取窗体或控件文本。
+pub fn get_title(hwnd: Int) -> Result<String, Error> {
+    return window::get_text(hwnd);
+}
+
+/// 移动并调整窗体大小（宽高必须为正）。
+pub fn move_window(hwnd: Int, x: Int, y: Int, width: Int, height: Int) -> Result<Unit, Error> {
+    return window::move_window(hwnd, x, y, width, height);
+}
+
+// ---- 导出：消息 ----
+
+/// 向窗体消息队列投递消息（PostMessageW），立即返回。
+pub fn post_message(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Result<Unit, Error> {
+    return window::post_message(hwnd, msg, wparam, lparam);
+}
+
+/// 同步发送消息（SendMessageW），返回窗口过程返回值。
+pub fn send_message(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Result<Int, Error> {
+    return window::send_message(hwnd, msg, wparam, lparam);
+}
+
+/// 消息泵单步：`timeout_ms < 0` 阻塞等待；`0` 立即轮询；`> 0` 按 1 ms 步进等待。
+/// 返回 2 = 已翻译并分发非退出消息；1 = 空闲/超时无消息；0 = 收到 WM_QUIT。
+pub fn message_pump(timeout_ms: Int) -> Result<Int, Error> {
+    return window::pump(timeout_ms);
+}
+
+/// 阻塞消息循环：持续取消息、翻译、分发直到收到 WM_QUIT，返回退出码。
+pub fn window_run() -> Result<Int, Error> {
+    return window::run();
+}
+
+/// 标准窗体消息循环：持续取消息、翻译、分发，直到收到 WM_QUIT 或目标窗体被销毁，返回退出码
+/// （用户关闭窗体时为 0）。宿主窗体程序的主循环入口。
+pub fn window_loop(hwnd: Int) -> Result<Int, Error> {
+    return window::run_until_closed(hwnd);
+}
+
+/// 取一条消息但不翻译/分发：`timeout_ms` 语义同 `message_pump`。
+/// 取到返回消息块句柄（> 0，配合 `message_id` / `message_translate` / `message_dispatch` /
+/// `message_release`）；无消息返回 0。
+pub fn message_poll(timeout_ms: Int) -> Result<Int, Error> {
+    return window::poll(timeout_ms);
+}
+
+/// 消息块中的消息编号；句柄非法返回 0。
+pub fn message_id(handle: Int) -> Int {
+    return window::message_id(handle);
+}
+
+/// 消息块中的目标窗体句柄；句柄非法返回 0。
+pub fn message_hwnd(handle: Int) -> Int {
+    return window::message_hwnd(handle);
+}
+
+/// 消息块中的 wParam；句柄非法返回 0。
+pub fn message_wparam(handle: Int) -> Int {
+    return window::message_wparam(handle);
+}
+
+/// 消息块中的 lParam；句柄非法返回 0。
+pub fn message_lparam(handle: Int) -> Int {
+    return window::message_lparam(handle);
+}
+
+/// 消息块状态码（1 = 正常取到消息）；句柄非法返回 0。
+pub fn message_status(handle: Int) -> Int {
+    return window::message_status(handle);
+}
+
+/// 翻译消息块中的消息（TranslateMessage）。
+pub fn message_translate(handle: Int) -> Result<Int, Error> {
+    return window::message_translate(handle);
+}
+
+/// 分发消息块中的消息（DispatchMessageW）。
+pub fn message_dispatch(handle: Int) -> Result<Int, Error> {
+    return window::message_dispatch(handle);
+}
+
+/// 释放消息块（句柄为 0 或负数时无操作）。
+pub fn message_release(handle: Int) -> Unit {
+    window::message_release(handle);
+    return;
+}
+
+// ---- 导出：标准控件与消息框 ----
+
+/// 在父窗体中创建标准控件：`kind` 取 `button` / `label` / `edit` / `checkbox`。
+pub fn create_control(kind: &String, parent: Int, text: &String, x: Int, y: Int, width: Int, height: Int, id: Int) -> Result<Int, Error> {
+    let control_kind = kind.to_string();
+    let caption = text.to_string();
+    return window::create_control(control_kind, parent, caption, x, y, width, height, id);
+}
+
+/// 弹出标准消息框（MessageBoxW），返回用户选择的结果码。
+pub fn message_box(text: &String, caption: &String, flags: Int) -> Result<Int, Error> {
+    let body = text.to_string();
+    let title = caption.to_string();
+    return window::message_box(body, title, flags);
+}
+
+// ---- 导出：GDI 绘制 ----
+
+/// 在窗体客户区填充矩形（颜色为 `rgb(...)` 构造的 COLORREF）。
+pub fn fill_rect(hwnd: Int, x: Int, y: Int, width: Int, height: Int, color: Int) -> Result<Unit, Error> {
+    return window::fill_rect(hwnd, x, y, width, height, color);
+}
+
+/// 在窗体客户区绘制一行文本（透明背景）。
+pub fn draw_text(hwnd: Int, x: Int, y: Int, text: &String, color: Int) -> Result<Unit, Error> {
+    let body = text.to_string();
+    return window::draw_text(hwnd, x, y, body, color);
+}

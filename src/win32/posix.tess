@@ -1,0 +1,169 @@
+// Tess.Win32 — POSIX x86-64 后端（占位实现：Win32 窗口 API 仅 Windows 提供）
+//
+// 与 win.tess 保持完全一致的公开 API 签名与语义位置；在 POSIX 平台所有窗口/消息/GDI 调用
+// 均返回失败值，`is_platform_supported()` 返回 false，封装层据此统一返回
+// `not supported: ...` 错误，保证 POSIX 构建可编译、宿主可探测平台能力。
+
+import "win32.tess" as w;
+
+pub fn is_platform_supported() -> Bool {
+    return false;
+}
+
+// ---- 原生内存 ----
+
+pub fn alloc_zero(size: Int) -> Int {
+    return 0;
+}
+
+pub fn free_mem(ptr: Int) -> Unit {
+    return;
+}
+
+// ---- 模块与符号 ----
+
+pub fn module_handle() -> Int {
+    return 0;
+}
+
+pub fn symbol_address(library: String, symbol: String) -> Int {
+    return 0;
+}
+
+pub fn last_error() -> Int {
+    return 0;
+}
+
+// ---- 窗口类与窗口 ----
+
+pub fn register_class(class_utf16: Int, wndproc: Int, brush: Int, cursor: Int, instance: Int) -> Int {
+    return 0;
+}
+
+pub fn unregister_class(class_utf16: Int, instance: Int) -> Int {
+    return 0;
+}
+
+pub fn create_window(exstyle: Int, class_utf16: Int, title_utf16: Int, style: Int, x: Int, y: Int, width: Int, height: Int, parent: Int, menu: Int, instance: Int) -> Int {
+    return 0;
+}
+
+pub fn destroy_window(hwnd: Int) -> Int {
+    return 0;
+}
+
+pub fn show_window(hwnd: Int, cmd_show: Int) -> Int {
+    return 0;
+}
+
+pub fn update_window(hwnd: Int) -> Int {
+    return 0;
+}
+
+pub fn is_window(hwnd: Int) -> Bool {
+    return false;
+}
+
+// ---- 消息 ----
+
+pub fn get_message(msg: Int, hwnd: Int) -> Int {
+    return -1;
+}
+
+pub fn peek_message(msg: Int, hwnd: Int, remove: Int) -> Int {
+    return 0;
+}
+
+pub fn translate_message(msg: Int) -> Int {
+    return 0;
+}
+
+pub fn dispatch_message(msg: Int) -> Int {
+    return 0;
+}
+
+pub fn post_quit(exit_code: Int) -> Unit {
+    return;
+}
+
+pub fn post_message(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Int {
+    return 0;
+}
+
+pub fn send_message(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Int {
+    return 0;
+}
+
+// ---- 窗口文本与位置 ----
+
+pub fn set_window_text(hwnd: Int, text_utf16: Int) -> Int {
+    return 0;
+}
+
+pub fn get_window_text(hwnd: Int, buffer: Int, capacity: Int) -> Int {
+    return 0;
+}
+
+pub fn get_window_text_length(hwnd: Int) -> Int {
+    return 0;
+}
+
+pub fn move_window(hwnd: Int, x: Int, y: Int, width: Int, height: Int, repaint: Bool) -> Int {
+    return 0;
+}
+
+pub fn message_box(hwnd: Int, text_utf16: Int, caption_utf16: Int, kind: Int) -> Int {
+    return 0;
+}
+
+// ---- 光标、画刷与系统度量 ----
+
+pub fn load_arrow_cursor() -> Int {
+    return 0;
+}
+
+pub fn window_brush() -> Int {
+    return w::COLOR_WINDOW_BRUSH;
+}
+
+pub fn screen_metric(index: Int) -> Int {
+    return 0;
+}
+
+pub fn sleep_ms(ms: Int) -> Unit {
+    return;
+}
+
+// ---- GDI 绘制 ----
+
+pub fn get_dc(hwnd: Int) -> Int {
+    return 0;
+}
+
+pub fn release_dc(hwnd: Int, hdc: Int) -> Int {
+    return 0;
+}
+
+pub fn create_solid_brush(color: Int) -> Int {
+    return 0;
+}
+
+pub fn delete_object(obj: Int) -> Int {
+    return 0;
+}
+
+pub fn fill_rect(hdc: Int, rect: Int, brush: Int) -> Int {
+    return 0;
+}
+
+pub fn set_text_color(hdc: Int, color: Int) -> Int {
+    return 0;
+}
+
+pub fn set_bk_mode(hdc: Int, mode: Int) -> Int {
+    return 0;
+}
+
+pub fn text_out(hdc: Int, x: Int, y: Int, text_utf16: Int, count: Int) -> Int {
+    return 0;
+}

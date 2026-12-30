@@ -1,0 +1,9 @@
+[package]
+name = "tess_win32_examples"
+version = "0.1.0"
+
+[build]
+plugin-mode = "static"
+
+[plugins.tess_win32]
+tlb = "libs/tess.win32.0.1.0.tlb"

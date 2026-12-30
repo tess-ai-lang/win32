@@ -1,0 +1,264 @@
+// Tess.Win32 L2 插件导出层冒烟校验（仓库根目录运行：tessc run tests/win32_plugin_smoke.tess）
+// 说明：`tessc test` 不加载宿主插件清单，故以可执行校验程序形式提供；覆盖根模块全部导出
+// （模态 `message_box` 会阻塞等待用户点击，改由 examples 的 `messagebox` 子命令人工验证）。
+// 说明：插件导出层在调用方一侧统一返回 Result<T, Error>；`&String` 借用只能来自局部变量，
+// 这里用小包装函数把值参数转成 &String 调用插件。
+
+import plugin::tess_win32;
+
+fn expect_int(r: Result<Int, Error>, ctx: String) -> Int {
+    match (r) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_text(r: Result<String, Error>, ctx: String) -> String {
+    match (r) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_bool(r: Result<Bool, Error>, ctx: String) -> Bool {
+    match (r) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_unit(r: Result<Unit, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            return;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+}
+
+fn kind_matches(message: String, kind: String) -> Bool {
+    return expect_bool(tess_win32::is_error_kind(&message, &kind), "is_error_kind");
+}
+
+fn is_invalid(message: String) -> Bool {
+    return expect_bool(tess_win32::is_invalid_argument(&message), "is_invalid_argument");
+}
+
+fn is_win32(message: String) -> Bool {
+    return expect_bool(tess_win32::is_win32_error(&message), "is_win32_error");
+}
+
+fn is_unsupported(message: String) -> Bool {
+    return expect_bool(tess_win32::is_not_supported(&message), "is_not_supported");
+}
+
+fn is_oom(message: String) -> Bool {
+    return expect_bool(tess_win32::is_out_of_memory(&message), "is_out_of_memory");
+}
+
+fn is_closed(message: String) -> Bool {
+    return expect_bool(tess_win32::is_closed(&message), "is_closed");
+}
+
+fn utf16_length_of(text: String) -> Int {
+    return expect_int(tess_win32::utf16_length(&text), "utf16_length");
+}
+
+fn register_class(name: String) -> Result<Int, Error> {
+    return tess_win32::register_class(&name);
+}
+
+fn unregister_class(name: String) -> Result<Unit, Error> {
+    return tess_win32::unregister_class(&name);
+}
+
+fn create_window(class_name: String, title: String, x: Int, y: Int, width: Int, height: Int, style: Int) -> Result<Int, Error> {
+    return tess_win32::create_window(&class_name, &title, x, y, width, height, style);
+}
+
+fn set_title(hwnd: Int, title: String) -> Result<Unit, Error> {
+    return tess_win32::set_title(hwnd, &title);
+}
+
+fn create_control(kind: String, parent: Int, text: String, x: Int, y: Int, width: Int, height: Int, id: Int) -> Result<Int, Error> {
+    return tess_win32::create_control(&kind, parent, &text, x, y, width, height, id);
+}
+
+fn draw_text(hwnd: Int, x: Int, y: Int, text: String, color: Int) -> Result<Unit, Error> {
+    return tess_win32::draw_text(hwnd, x, y, &text, color);
+}
+
+fn expect_err_invalid(r: Result<Int, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            panic(format("{}: expected invalid argument", ctx));
+        }
+        case err(e) => {
+            assert(is_invalid(e.message), format("{}: got {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_err_closed(r: Result<Unit, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            panic(format("{}: expected closed", ctx));
+        }
+        case err(e) => {
+            assert(is_closed(e.message), format("{}: got {}", ctx, e.message));
+        }
+    }
+}
+
+fn main() -> Unit {
+    // ---- 元数据与常量 ----
+    assert(expect_text(tess_win32::package_name(), "package_name") == "tess.win32", "package_name");
+    assert(expect_text(tess_win32::package_version(), "package_version") == "0.1.0", "package_version");
+    assert(expect_text(tess_win32::package_platform(), "package_platform") == "win-x64", "package_platform");
+    assert(expect_text(tess_win32::current_platform(), "current_platform") == "windows", "current_platform");
+    assert(expect_bool(tess_win32::is_platform_supported(), "is_platform_supported"), "is_platform_supported");
+    assert(expect_int(tess_win32::default_window_style(), "default_window_style") == 0x00CF0000, "default_window_style");
+    assert(expect_int(tess_win32::default_show_command(), "default_show_command") == 5, "default_show_command");
+    assert(expect_int(tess_win32::message_close(), "message_close") == 0x0010, "message_close");
+    assert(expect_int(tess_win32::message_destroy(), "message_destroy") == 0x0002, "message_destroy");
+    assert(expect_int(tess_win32::message_quit(), "message_quit") == 0x0012, "message_quit");
+
+    // ---- 错误判定 ----
+    let invalid_text = "invalid argument: width must be positive";
+    assert(is_invalid(invalid_text), "is_invalid_argument");
+    assert(!is_win32(invalid_text), "not win32 error");
+    let win32_text = "win32 error: CreateWindowExW failed (code 1400)";
+    assert(is_win32(win32_text), "is_win32_error");
+    assert(kind_matches(win32_text, "win32 error"), "is_error_kind");
+    let unsupported_text = "not supported: create_window is only available on Windows x64";
+    assert(is_unsupported(unsupported_text), "is_not_supported");
+    let oom_text = "out of memory: native allocation failed";
+    assert(is_oom(oom_text), "is_out_of_memory");
+    let closed_text = "closed: window is not a valid window handle";
+    assert(is_closed(closed_text), "is_closed");
+
+    // ---- 工具 ----
+    let red = expect_int(tess_win32::rgb(255, 0, 0), "rgb");
+    assert(red == 0x000000FF, "rgb red");
+    assert(utf16_length_of("Tess") == 4, "utf16_length ascii");
+    assert(utf16_length_of("窗体 A😀") == 6, "utf16_length cjk + surrogate pair");
+    assert(utf16_length_of("") == 0, "utf16_length empty");
+    assert(expect_int(tess_win32::screen_width(), "screen_width") > 0, "screen_width");
+    assert(expect_int(tess_win32::screen_height(), "screen_height") > 0, "screen_height");
+
+    // ---- 窗口类与窗体 ----
+    let class_name = "TessWin32SmokeWindow";
+    let atom = expect_int(register_class(class_name), "register_class");
+    assert(atom > 0, "atom positive");
+    expect_err_invalid(register_class(""), "empty class name");
+
+    let style = expect_int(tess_win32::default_window_style(), "style");
+    let hwnd = expect_int(create_window(class_name, "Tess 窗体冒烟", 100, 100, 480, 320, style), "create_window");
+    assert(hwnd > 0, "hwnd positive");
+    assert(expect_bool(tess_win32::is_window(hwnd), "is_window"), "is_window");
+    assert(!expect_bool(tess_win32::is_window(0), "is_window(0)"), "is_window(0)");
+    expect_err_invalid(create_window("", "x", 0, 0, 100, 100, style), "create_window empty class");
+    expect_err_invalid(create_window(class_name, "x", 0, 0, 0, 100, style), "create_window zero width");
+
+    assert(expect_text(tess_win32::get_title(hwnd), "get_title") == "Tess 窗体冒烟", "initial title");
+    expect_unit(set_title(hwnd, "新标题"), "set_title");
+    assert(expect_text(tess_win32::get_title(hwnd), "get_title updated") == "新标题", "updated title");
+    expect_unit(tess_win32::move_window(hwnd, 120, 140, 520, 360), "move_window");
+    let cmd_show = expect_int(tess_win32::default_show_command(), "cmd_show");
+    expect_unit(tess_win32::show_window(hwnd, cmd_show), "show_window");
+    expect_unit(tess_win32::update_window(hwnd), "update_window");
+
+    // ---- 标准控件 ----
+    let button = expect_int(create_control("button", hwnd, "确定", 16, 16, 88, 28, 201), "create_control button");
+    assert(button > 0, "button positive");
+    assert(expect_text(tess_win32::get_title(button), "button title") == "确定", "button text");
+    let label = expect_int(create_control("label", hwnd, "说明", 16, 52, 120, 22, 202), "create_control label");
+    assert(label > 0, "label positive");
+    let edit = expect_int(create_control("edit", hwnd, "内容", 16, 80, 160, 26, 203), "create_control edit");
+    assert(edit > 0, "edit positive");
+    let check = expect_int(create_control("checkbox", hwnd, "启用", 16, 116, 88, 24, 204), "create_control checkbox");
+    assert(check > 0, "checkbox positive");
+    expect_err_invalid(create_control("slider", hwnd, "x", 0, 0, 10, 10, 205), "unknown control kind");
+
+    // ---- GDI 绘制 ----
+    let blue = expect_int(tess_win32::rgb(20, 40, 160), "rgb blue");
+    let black = expect_int(tess_win32::rgb(0, 0, 0), "rgb black");
+    expect_unit(tess_win32::fill_rect(hwnd, 0, 0, 60, 30, blue), "fill_rect");
+    expect_unit(draw_text(hwnd, 8, 8, "Tess.Win32", black), "draw_text");
+    expect_err_closed(tess_win32::fill_rect(0, 0, 0, 10, 10, blue), "fill_rect dead window");
+
+    // ---- 消息 ----
+    // 清空创建窗体时系统投递的消息。
+    var drained = 0;
+    var draining = true;
+    while (draining && drained < 16) {
+        let status = expect_int(tess_win32::message_pump(0), "drain pump");
+        if (status != 2) {
+            draining = false;
+        } else {
+            drained += 1;
+        }
+    }
+
+    let msg_size = 0x0005;
+    assert(expect_int(tess_win32::message_pump(0), "message_pump idle") == 1, "message_pump idle");
+    assert(expect_int(tess_win32::message_poll(0), "message_poll empty") == 0, "message_poll empty");
+    assert(expect_int(tess_win32::send_message(hwnd, msg_size, 0, 0), "send_message") == 0, "send_message result");
+
+    expect_unit(tess_win32::post_message(hwnd, msg_size, 11, 22), "post_message");
+    let handle = expect_int(tess_win32::message_poll(1000), "message_poll");
+    assert(handle > 0, "message handle positive");
+    assert(expect_int(tess_win32::message_id(handle), "message_id") == msg_size, "message_id");
+    assert(expect_int(tess_win32::message_hwnd(handle), "message_hwnd") == hwnd, "message_hwnd");
+    assert(expect_int(tess_win32::message_wparam(handle), "message_wparam") == 11, "message_wparam");
+    assert(expect_int(tess_win32::message_lparam(handle), "message_lparam") == 22, "message_lparam");
+    assert(expect_int(tess_win32::message_status(handle), "message_status") == 1, "message_status");
+    expect_int(tess_win32::message_translate(handle), "message_translate");
+    expect_int(tess_win32::message_dispatch(handle), "message_dispatch");
+    tess_win32::message_release(handle);
+    assert(expect_int(tess_win32::message_id(0), "message_id(0)") == 0, "message_id(0)");
+    tess_win32::message_release(0);
+
+    expect_unit(tess_win32::post_message(hwnd, msg_size, 0, 0), "post for pump");
+    assert(expect_int(tess_win32::message_pump(-1), "message_pump blocking") == 2, "message_pump dispatched");
+
+    // ---- 退出与销毁 ----
+    expect_unit(tess_win32::quit_window(hwnd, 9), "quit_window");
+    assert(!expect_bool(tess_win32::is_window(hwnd), "is_window after quit"), "window destroyed by quit_window");
+    assert(expect_int(tess_win32::window_run(), "window_run") == 9, "window_run quit code");
+    expect_err_closed(tess_win32::destroy_window(hwnd), "destroy_window closed");
+    expect_err_closed(tess_win32::show_window(0, 0), "show_window closed");
+
+    // 重新建一个窗体并用 destroy_window 显式销毁。
+    let hwnd2 = expect_int(create_window(class_name, "二次窗体", 100, 100, 300, 200, style), "create_window 2");
+    assert(hwnd2 > 0, "second hwnd positive");
+    expect_unit(tess_win32::destroy_window(hwnd2), "destroy_window");
+    assert(!expect_bool(tess_win32::is_window(hwnd2), "is_window second"), "second window destroyed");
+
+    // 标准窗体循环：投递 WM_CLOSE 后 window_loop 退出并返回 0。
+    let hwnd3 = expect_int(create_window(class_name, "循环窗体", 100, 100, 300, 200, style), "create_window 3");
+    let wm_close = expect_int(tess_win32::message_close(), "message_close value");
+    expect_unit(tess_win32::post_message(hwnd3, wm_close, 0, 0), "post WM_CLOSE");
+    assert(expect_int(tess_win32::window_loop(hwnd3), "window_loop") == 0, "window_loop returns 0");
+    assert(!expect_bool(tess_win32::is_window(hwnd3), "is_window after loop"), "window closed by WM_CLOSE");
+
+    expect_unit(unregister_class(class_name), "unregister_class");
+
+    // ---- 模态消息框（人工验证，见 examples 的 messagebox 子命令） ----
+    print("win32 plugin smoke: ok");
+    return;
+}

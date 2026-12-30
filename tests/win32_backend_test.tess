@@ -1,0 +1,341 @@
+// Tess.Win32 封装层 + 后端实测（仓库根目录运行：tessc test tests/win32_backend_test.tess）
+// 覆盖：原生内存读写、UTF-16 缓冲往返、窗口类注册/注销、窗体创建/标题/移动/显示、
+// 标准控件、消息投递/轮询/分发/阻塞泵与退出码、GDI 绘制、各类错误路径。
+
+import "../src/win32/win32.tess" as w;
+import "../src/win32/win.tess" as backend;
+import "../src/win32/window.tess" as window;
+
+fn expect_int(r: Result<Int, Error>, ctx: String) -> Int {
+    match (r) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_text(r: Result<String, Error>, ctx: String) -> String {
+    match (r) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_unit(r: Result<Unit, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            return;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+}
+
+fn is_invalid(message: String) -> Bool {
+    return w::is_invalid_argument(&message);
+}
+
+fn is_closed(message: String) -> Bool {
+    return w::is_closed(&message);
+}
+
+fn is_win32(message: String) -> Bool {
+    return w::is_win32_error(&message);
+}
+
+fn expect_err_invalid(r: Result<Unit, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            panic(format("{}: expected invalid argument error", ctx));
+        }
+        case err(e) => {
+            assert(is_invalid(e.message), format("{}: expected invalid argument, got {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_err_invalid_int(r: Result<Int, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            panic(format("{}: expected invalid argument error", ctx));
+        }
+        case err(e) => {
+            assert(is_invalid(e.message), format("{}: expected invalid argument, got {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_err_closed(r: Result<Unit, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            panic(format("{}: expected closed error", ctx));
+        }
+        case err(e) => {
+            assert(is_closed(e.message), format("{}: expected closed, got {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_err_closed_int(r: Result<Int, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            panic(format("{}: expected closed error", ctx));
+        }
+        case err(e) => {
+            assert(is_closed(e.message), format("{}: expected closed, got {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_err_closed_text(r: Result<String, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            panic(format("{}: expected closed error", ctx));
+        }
+        case err(e) => {
+            assert(is_closed(e.message), format("{}: expected closed, got {}", ctx, e.message));
+        }
+    }
+}
+
+fn expect_err_win32_int(r: Result<Int, Error>, ctx: String) -> Unit {
+    match (r) {
+        case ok(_) => {
+            panic(format("{}: expected win32 error", ctx));
+        }
+        case err(e) => {
+            assert(is_win32(e.message), format("{}: expected win32 error, got {}", ctx, e.message));
+        }
+    }
+}
+
+test "platform probe and native memory helpers" {
+    assert(window::is_supported(), "windows backend reports supported");
+    assert(window::screen_width() > 0, "screen width positive");
+    assert(window::screen_height() > 0, "screen height positive");
+
+    let block = backend::alloc_zero(64);
+    assert(block != 0, "alloc_zero returns a buffer");
+    assert(backend::alloc_zero(0) == 0, "alloc_zero(0) returns 0");
+    assert(backend::alloc_zero(-8) == 0, "alloc_zero(negative) returns 0");
+
+    w::store_ptr(block, 0, 123456789);
+    assert(w::load_ptr(block, 0) == 123456789, "store/load pointer");
+    w::store_ptr(block, 8, -1);
+    assert(w::load_ptr(block, 8) == -1, "store/load negative pointer");
+
+    w::store_u32_le(block, 16, 0xDEADBEEF);
+    assert(w::load_u32_le(block, 16) == 0xDEADBEEF, "store/load u32");
+    w::store_u16_le(block, 20, 0x1234);
+    assert(w::load_u16_le(block, 20) == 0x1234, "store/load u16");
+
+    w::store_u8_at(block, 24, 0x1FF);
+    assert(w::load_u8_at(block, 24) == 0xFF, "store_u8 masks to low byte");
+    w::store_u8_at(block, 25, 0x7F);
+
+    w::mem_zero(block, 26);
+    assert(w::load_ptr(block, 0) == 0, "mem_zero clears pointer");
+    assert(w::load_u8_at(block, 25) == 0, "mem_zero clears bytes");
+    w::mem_zero(block, 0);
+
+    let units = w::utf8_to_utf16("窗体 A😀");
+    let written = w::write_utf16_cstr(block, &units);
+    assert(written == units.len(), "write_utf16_cstr returns unit count");
+    let text = w::read_utf16_text(block, 32);
+    assert(text == "窗体 A😀", "utf16 native buffer round trip");
+    assert(w::read_utf16_text(block, 0) == "", "zero max units yields empty text");
+
+    backend::free_mem(block);
+    backend::free_mem(0);
+    return;
+}
+
+test "window class registration and errors" {
+    let class_name = "TessWin32DupClass";
+    let atom = expect_int(window::register_class(class_name), "register_class");
+    assert(atom > 0, "atom is positive");
+    assert(atom <= 0xFFFF, "atom fits in 16 bits");
+
+    // 同一窗口类重复注册由系统拒绝（ERROR_CLASS_ALREADY_EXISTS）。
+    expect_err_win32_int(window::register_class(class_name), "duplicate register_class");
+
+    expect_err_invalid_int(window::register_class(""), "empty class name");
+
+    expect_unit(window::unregister_class(class_name), "unregister_class");
+    expect_err_invalid_int(window::register_class(""), "empty class name");
+    return;
+}
+
+test "window lifecycle, text, geometry, controls and drawing" {
+    let class_name = "TessWin32TestWindow";
+    let atom = expect_int(window::register_class(class_name), "register_class");
+    assert(atom > 0, "class registered");
+
+    let overlapped: Int = w::WS_OVERLAPPEDWINDOW;
+    let hwnd = expect_int(window::create_window(class_name, "Tess 窗体", 120, 120, 480, 320, overlapped), "create_window");
+    assert(hwnd > 0, "hwnd positive");
+    assert(window::is_window(hwnd), "is_window(hwnd)");
+    assert(!window::is_window(0), "is_window(0)");
+    assert(!window::is_window(-1), "is_window(-1)");
+
+    assert(expect_text(window::get_text(hwnd), "get_text initial") == "Tess 窗体", "initial title decoded");
+    expect_unit(window::set_text(hwnd, "新标题 – Tess"), "set_text");
+    assert(expect_text(window::get_text(hwnd), "get_text updated") == "新标题 – Tess", "updated title");
+    expect_unit(window::set_text(hwnd, ""), "set_text empty");
+    assert(expect_text(window::get_text(hwnd), "get_text empty") == "", "empty title");
+    expect_unit(window::set_text(hwnd, "Tess 窗体"), "set_text restore");
+
+    expect_unit(window::move_window(hwnd, 140, 150, 520, 360), "move_window");
+    let sw_show: Int = w::SW_SHOW;
+    let sw_hide: Int = w::SW_HIDE;
+    expect_unit(window::show_window(hwnd, sw_show), "show_window show");
+    expect_unit(window::update_window(hwnd), "update_window");
+    expect_unit(window::show_window(hwnd, sw_hide), "show_window hide");
+
+    let button = expect_int(window::create_control("button", hwnd, "确定", 16, 16, 88, 28, 101), "create_control button");
+    assert(button > 0, "button handle positive");
+    assert(window::is_window(button), "button is a window");
+    assert(expect_text(window::get_text(button), "button text") == "确定", "button text");
+    expect_unit(window::set_text(button, "OK"), "set_text button");
+    assert(expect_text(window::get_text(button), "button text updated") == "OK", "button text updated");
+
+    let label = expect_int(window::create_control("label", hwnd, "名称", 16, 56, 88, 22, 102), "create_control label");
+    assert(label > 0, "label handle positive");
+    let edit = expect_int(window::create_control("edit", hwnd, "默认值", 16, 84, 160, 26, 103), "create_control edit");
+    assert(edit > 0, "edit handle positive");
+    let check = expect_int(window::create_control("checkbox", hwnd, "启用", 16, 120, 88, 24, 104), "create_control checkbox");
+    assert(check > 0, "checkbox handle positive");
+
+    expect_err_invalid_int(window::create_control("slider", hwnd, "x", 0, 0, 10, 10, 105), "unknown control kind");
+    expect_err_closed_int(window::create_control("button", 0, "x", 0, 0, 10, 10, 106), "control with dead parent");
+    expect_err_invalid_int(window::create_control("button", hwnd, "x", 0, 0, 0, 10, 107), "zero control width");
+
+    let red = w::rgb(200, 30, 30);
+    let dark = w::rgb(20, 20, 20);
+    expect_unit(window::fill_rect(hwnd, 0, 0, 60, 30, red), "fill_rect");
+    expect_unit(window::draw_text(hwnd, 8, 8, "Tess.Win32", dark), "draw_text");
+    expect_unit(window::draw_text(hwnd, 8, 30, "", dark), "draw_text empty");
+    expect_err_invalid(window::fill_rect(hwnd, 0, 0, 0, 10, red), "fill_rect zero width");
+    expect_err_invalid(window::fill_rect(hwnd, 0, 0, 10, 0, red), "fill_rect zero height");
+    expect_err_closed(window::fill_rect(0, 0, 0, 10, 10, red), "fill_rect dead window");
+    expect_err_closed(window::draw_text(0, 0, 0, "x", dark), "draw_text dead window");
+
+    expect_err_invalid(window::move_window(hwnd, 0, 0, 0, 10), "move_window zero width");
+    expect_err_closed(window::move_window(0, 0, 0, 10, 10), "move_window dead window");
+
+    expect_err_closed(window::destroy_window(0), "destroy_window(0)");
+    expect_err_closed(window::show_window(0, 0), "show_window(0)");
+    expect_err_closed(window::update_window(0), "update_window(0)");
+    expect_err_closed_text(window::get_text(0), "get_text(0)");
+    expect_err_closed(window::set_text(0, "x"), "set_text(0)");
+    expect_err_closed(window::post_message(0, 0, 0, 0), "post_message(0)");
+    expect_err_closed_int(window::send_message(0, 0, 0, 0), "send_message(0)");
+
+    expect_unit(window::quit_window(hwnd, 0), "quit_window");
+    assert(!window::is_window(hwnd), "window destroyed by quit_window");
+
+    expect_unit(window::unregister_class(class_name), "unregister_class");
+    return;
+}
+
+test "messages, pump, run and accessors" {
+    let class_name = "TessWin32MessageWindow";
+    let atom = expect_int(window::register_class(class_name), "register_class");
+    assert(atom > 0, "class registered");
+    let overlapped: Int = w::WS_OVERLAPPEDWINDOW;
+    let hwnd = expect_int(window::create_window(class_name, "消息测试", 100, 100, 320, 220, overlapped), "create_window");
+
+    // 清空创建窗体时系统投递的消息（如 DWM 合成变更通知），再验证空队列语义。
+    var drained = 0;
+    var draining = true;
+    while (draining && drained < 16) {
+        let pending = expect_int(window::poll(0), "drain poll");
+        if (pending == 0) {
+            draining = false;
+        } else {
+            window::message_release(pending);
+            drained += 1;
+        }
+    }
+
+    // 空队列：立即轮询返回 1（空闲），poll(0) 返回 0，带超时 poll 也返回 0。
+    assert(expect_int(window::pump(0), "pump idle") == 1, "pump returns idle");
+    assert(expect_int(window::poll(0), "poll empty") == 0, "poll on empty queue returns 0");
+    assert(expect_int(window::poll(20), "poll timeout") == 0, "poll timeout returns 0");
+
+    // 投递消息 → 取消息块 → 校验字段 → 翻译/分发 → 释放。
+    let msg_size: Int = w::WM_SIZE;
+    expect_unit(window::post_message(hwnd, msg_size, 7, 9), "post_message");
+    let handle = expect_int(window::poll(1000), "message_poll");
+    assert(handle > 0, "message block handle positive");
+    assert(window::message_id(handle) == msg_size, "message id");
+    assert(window::message_hwnd(handle) == hwnd, "message hwnd");
+    assert(window::message_wparam(handle) == 7, "message wparam");
+    assert(window::message_lparam(handle) == 9, "message lparam");
+    assert(window::message_status(handle) == 1, "message status");
+    expect_int(window::message_translate(handle), "message_translate");
+    expect_int(window::message_dispatch(handle), "message_dispatch");
+    window::message_release(handle);
+
+    // 非法消息块句柄。
+    assert(window::message_id(0) == 0, "message_id(0)");
+    assert(window::message_hwnd(0) == 0, "message_hwnd(0)");
+    assert(window::message_wparam(0) == 0, "message_wparam(0)");
+    assert(window::message_lparam(0) == 0, "message_lparam(0)");
+    assert(window::message_status(0) == 0, "message_status(0)");
+    window::message_release(0);
+    window::message_release(-3);
+    expect_err_invalid_int(window::message_translate(0), "message_translate(0)");
+    expect_err_invalid_int(window::message_dispatch(-1), "message_dispatch(-1)");
+
+    // 同步发送消息：DefWindowProc 处理 WM_SIZE 返回 0。
+    assert(expect_int(window::send_message(hwnd, msg_size, 0, 0), "send_message") == 0, "DefWindowProc returns 0");
+
+    // 阻塞消息泵（先投递消息避免阻塞）：返回 2 表示已分发。
+    expect_unit(window::post_message(hwnd, msg_size, 0, 0), "post for blocking pump");
+    assert(expect_int(window::pump(-1), "message_pump blocking") == 2, "pump dispatched a message");
+
+    // 退出：销毁窗体 + 投递 WM_QUIT，window_run 返回退出码。
+    expect_unit(window::quit_window(hwnd, 7), "quit_window");
+    assert(expect_int(window::run(), "window_run") == 7, "window_run returns quit code");
+    expect_unit(window::unregister_class(class_name), "unregister_class");
+    return;
+}
+
+test "window loop exits when the window is closed" {
+    let class_name = "TessWin32LoopWindow";
+    let atom = expect_int(window::register_class(class_name), "register_class");
+    assert(atom > 0, "class registered");
+    let overlapped: Int = w::WS_OVERLAPPEDWINDOW;
+    let hwnd = expect_int(window::create_window(class_name, "循环窗体", 100, 100, 320, 220, overlapped), "create_window");
+
+    expect_err_closed_int(window::run_until_closed(0), "window_loop dead handle");
+    let wm_close: Int = w::WM_CLOSE;
+    expect_unit(window::post_message(hwnd, wm_close, 0, 0), "post WM_CLOSE");
+    assert(expect_int(window::run_until_closed(hwnd), "window_loop") == 0, "window loop exits with 0");
+    assert(!window::is_window(hwnd), "window destroyed by WM_CLOSE");
+
+    expect_unit(window::unregister_class(class_name), "unregister_class");
+    return;
+}
+
+test "message pump consumes quit message" {
+    let class_name = "TessWin32QuitWindow";
+    let atom = expect_int(window::register_class(class_name), "register_class");
+    assert(atom > 0, "class registered");
+    let overlapped: Int = w::WS_OVERLAPPEDWINDOW;
+    let hwnd = expect_int(window::create_window(class_name, "退出测试", 100, 100, 320, 220, overlapped), "create_window");
+    expect_unit(window::quit_window(hwnd, 3), "quit_window");
+    assert(expect_int(window::pump(-1), "pump quit") == 0, "pump returns 0 for WM_QUIT");
+    assert(expect_int(window::pump(0), "pump after quit") == 1, "queue empty after quit");
+    expect_unit(window::unregister_class(class_name), "unregister_class");
+    return;
+}

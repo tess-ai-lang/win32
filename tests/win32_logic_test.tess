@@ -1,0 +1,237 @@
+// Tess.Win32 纯逻辑层单元测试（仓库根目录运行：tessc test tests/win32_logic_test.tess）
+// 覆盖 win32.tess：错误消息/谓词、布局常量不变量、颜色、符号扩展、控件映射、UTF-8 ↔ UTF-16。
+// 说明：Tess 的 `&` 只能借用局部变量（不能直接借用字面量），故先绑定局部变量再取借用。
+
+import "../src/win32/win32.tess" as w;
+
+fn bytes_of(text: String) -> [UInt8] {
+    return w::string_to_bytes(&text);
+}
+
+fn text_of(bytes: [UInt8]) -> String {
+    return w::bytes_to_string(&bytes);
+}
+
+fn is_kind_of(message: String, kind: String) -> Bool {
+    let target = kind.to_string();
+    return w::is_error_kind(&message, &target);
+}
+
+fn kind_code(kind: String) -> Int {
+    return w::control_kind_code(&kind);
+}
+
+test "error messages and predicates" {
+    let invalid = w::invalid_argument_message("width must be positive");
+    assert(invalid == "invalid argument: width must be positive", "invalid argument format");
+    assert(w::is_invalid_argument(&invalid), "is_invalid_argument");
+    assert(is_kind_of(invalid, "invalid argument"), "is_error_kind custom kind");
+    assert(!w::is_win32_error(&invalid), "not win32 error");
+    assert(!w::is_not_supported(&invalid), "not not_supported");
+    assert(!w::is_out_of_memory(&invalid), "not out_of_memory");
+    assert(!w::is_closed(&invalid), "not closed");
+
+    let win32 = w::win32_failed_message("CreateWindowExW", 1400);
+    assert(win32 == "win32 error: CreateWindowExW failed (code 1400)", "win32 format");
+    assert(w::is_win32_error(&win32), "is_win32_error");
+    assert(!is_kind_of(win32, "win32 error "), "kind match requires colon-space");
+
+    let unsupported = w::not_supported_message("create_window");
+    assert(w::is_not_supported(&unsupported), "is_not_supported");
+    assert(is_kind_of(unsupported, "not supported"), "not supported kind");
+
+    let oom = w::out_of_memory_message();
+    assert(w::is_out_of_memory(&oom), "is_out_of_memory");
+
+    let closed = w::closed_message("window");
+    assert(closed == "closed: window is not a valid window handle", "closed format");
+    assert(w::is_closed(&closed), "is_closed");
+
+    // 前缀必须完整匹配：kind 后面必须是 ": "。
+    let wrong = "invalid arguments: x";
+    assert(!w::is_invalid_argument(&wrong), "prefix needs colon-space boundary");
+    let empty = "";
+    assert(!w::is_invalid_argument(&empty), "empty message is not an error kind");
+}
+
+test "layout constants are consistent" {
+    let wndclassex_size: Int = w::WNDCLASSEX_SIZE;
+    let wndproc_off: Int = w::WNDCLASSEX_OFF_WNDPROC;
+    let instance_off: Int = w::WNDCLASSEX_OFF_INSTANCE;
+    let cursor_off: Int = w::WNDCLASSEX_OFF_CURSOR;
+    let background_off: Int = w::WNDCLASSEX_OFF_BACKGROUND;
+    let class_name_off: Int = w::WNDCLASSEX_OFF_CLASS_NAME;
+    let icon_small_off: Int = w::WNDCLASSEX_OFF_ICON_SMALL;
+    assert(wndclassex_size == 80, "WNDCLASSEXW size");
+    assert(wndproc_off == 8, "lpfnWndProc offset");
+    assert(instance_off == 24, "hInstance offset");
+    assert(cursor_off == 40, "hCursor offset");
+    assert(background_off == 48, "hbrBackground offset");
+    assert(class_name_off == 64, "lpszClassName offset");
+    assert(icon_small_off == 72, "hIconSm offset");
+    assert(icon_small_off + 8 == wndclassex_size, "last field ends at size");
+
+    let msg_size: Int = w::MSG_SIZE;
+    assert(msg_size == 48, "MSG size");
+    let hwnd_off: Int = w::MSG_OFF_HWND;
+    let message_off: Int = w::MSG_OFF_MESSAGE;
+    let wparam_off: Int = w::MSG_OFF_WPARAM;
+    let lparam_off: Int = w::MSG_OFF_LPARAM;
+    let point_y_off: Int = w::MSG_OFF_POINT_Y;
+    assert(hwnd_off == 0, "msg hwnd offset");
+    assert(message_off == 8, "msg message offset");
+    assert(wparam_off == 16, "msg wParam offset");
+    assert(lparam_off == 24, "msg lParam offset");
+    assert(point_y_off == 40, "msg pt.y offset");
+    assert(point_y_off + 4 <= msg_size, "msg fields fit");
+
+    let rect_size: Int = w::RECT_SIZE;
+    let rect_bottom_off: Int = w::RECT_OFF_BOTTOM;
+    assert(rect_size == 16, "RECT size");
+    assert(rect_bottom_off + 4 == rect_size, "RECT last field");
+
+    let status_off: Int = w::MSG_BLOCK_OFF_STATUS;
+    let block_size: Int = w::MSG_BLOCK_SIZE;
+    assert(status_off == msg_size, "msg block status offset");
+    assert(block_size == 56, "msg block size");
+}
+
+test "style and message constants" {
+    let overlapped: Int = w::WS_OVERLAPPEDWINDOW;
+    let visible: Int = w::WS_VISIBLE;
+    let child: Int = w::WS_CHILD;
+    let caption: Int = w::WS_CAPTION;
+    let child_style: Int = w::CHILD_STYLE;
+    assert(overlapped == 0x00CF0000, "WS_OVERLAPPEDWINDOW");
+    assert(visible == 0x10000000, "WS_VISIBLE");
+    assert(child == 0x40000000, "WS_CHILD");
+    assert(child_style == 0x50000000, "CHILD_STYLE = WS_CHILD | WS_VISIBLE");
+    assert((child_style & child) != 0, "CHILD_STYLE has WS_CHILD");
+    assert((overlapped & caption) != 0, "overlapped window has caption");
+    let wm_close: Int = w::WM_CLOSE;
+    let wm_destroy: Int = w::WM_DESTROY;
+    let wm_quit: Int = w::WM_QUIT;
+    assert(wm_close == 0x0010, "WM_CLOSE");
+    assert(wm_destroy == 0x0002, "WM_DESTROY");
+    assert(wm_quit == 0x0012, "WM_QUIT");
+    let sw_show: Int = w::SW_SHOW;
+    let pm_remove: Int = w::PM_REMOVE;
+    let window_brush: Int = w::COLOR_WINDOW_BRUSH;
+    let idc_arrow: Int = w::IDC_ARROW;
+    let cx_screen: Int = w::SM_CXSCREEN;
+    let cy_screen: Int = w::SM_CYSCREEN;
+    assert(sw_show == 5, "SW_SHOW");
+    assert(pm_remove == 1, "PM_REMOVE");
+    assert(window_brush == 6, "COLOR_WINDOW + 1");
+    assert(idc_arrow == 32512, "IDC_ARROW");
+    assert(cx_screen == 0 && cy_screen == 1, "screen metric indexes");
+}
+
+test "rgb colorref" {
+    assert(w::rgb(0, 0, 0) == 0, "black");
+    assert(w::rgb(255, 255, 255) == 0x00FFFFFF, "white");
+    assert(w::rgb(255, 0, 0) == 0x000000FF, "red is low byte");
+    assert(w::rgb(0, 255, 0) == 0x0000FF00, "green is middle byte");
+    assert(w::rgb(0, 0, 255) == 0x00FF0000, "blue is high byte");
+    assert(w::rgb(0x1FF, 0x100, 0x10000) == 0x000000FF, "channels masked to 8 bits");
+}
+
+test "sign extend i32" {
+    assert(w::sign_extend_i32(0) == 0, "zero");
+    assert(w::sign_extend_i32(7) == 7, "positive");
+    assert(w::sign_extend_i32(4294967295) == -1, "all ones is -1");
+    assert(w::sign_extend_i32(2147483648) == -2147483648, "min i32");
+    assert(w::sign_extend_i32(2147483647) == 2147483647, "max i32");
+}
+
+test "control kind mapping" {
+    let button_code: Int = w::CONTROL_BUTTON;
+    let label_code: Int = w::CONTROL_LABEL;
+    let edit_code: Int = w::CONTROL_EDIT;
+    let checkbox_code: Int = w::CONTROL_CHECKBOX;
+    let none_code: Int = w::CONTROL_NONE;
+    assert(kind_code("button") == button_code, "button");
+    assert(kind_code("label") == label_code, "label");
+    assert(kind_code("edit") == edit_code, "edit");
+    assert(kind_code("checkbox") == checkbox_code, "checkbox");
+    assert(kind_code("Button") == none_code, "case sensitive");
+    assert(kind_code("") == none_code, "empty kind");
+    assert(kind_code("slider") == none_code, "unknown kind");
+
+    assert(w::control_class_name(button_code) == "BUTTON", "button class");
+    assert(w::control_class_name(label_code) == "STATIC", "label class");
+    assert(w::control_class_name(edit_code) == "EDIT", "edit class");
+    assert(w::control_class_name(checkbox_code) == "BUTTON", "checkbox class");
+    assert(w::control_class_name(none_code) == "", "unknown class");
+
+    let tabstop: Int = w::WS_TABSTOP;
+    assert(w::control_extra_style(button_code) == tabstop, "button style");
+    assert(w::control_extra_style(edit_code) == tabstop, "edit style");
+    assert(w::control_extra_style(label_code) == 0, "label style");
+    assert(w::control_extra_style(none_code) == 0, "unknown style");
+}
+
+test "utf16 encoding of ascii and cjk" {
+    let ascii = w::utf8_to_utf16("Hello");
+    assert(ascii.len() == 5, "ascii unit count");
+    assert((ascii[0] as Int) == 72, "H");
+    assert((ascii[4] as Int) == 111, "o");
+    assert(w::utf16_to_utf8(&ascii) == "Hello", "ascii round trip");
+
+    let cjk = w::utf8_to_utf16("窗体程序");
+    assert(cjk.len() == 4, "cjk unit count");
+    assert((cjk[0] as Int) == 0x7A97, "窗");
+    assert((cjk[1] as Int) == 0x4F53, "体");
+    assert((cjk[2] as Int) == 0x7A0B, "程");
+    assert((cjk[3] as Int) == 0x5E8F, "序");
+    assert(w::utf16_to_utf8(&cjk) == "窗体程序", "cjk round trip");
+
+    let empty = w::utf8_to_utf16("");
+    assert(empty.len() == 0, "empty text has no units");
+    assert(w::utf16_to_utf8(&empty) == "", "empty round trip");
+}
+
+test "utf16 surrogate pairs for supplementary plane" {
+    // U+1F600（😀）= D83D DE00
+    let text = "A😀B";
+    let units = w::utf8_to_utf16(text);
+    assert(units.len() == 4, "1 + surrogate pair + 1 = 4 units");
+    assert((units[0] as Int) == 65, "A");
+    assert((units[1] as Int) == 0xD83D, "high surrogate");
+    assert((units[2] as Int) == 0xDE00, "low surrogate");
+    assert((units[3] as Int) == 66, "B");
+    assert(w::utf16_to_utf8(&units) == "A😀B", "supplementary round trip");
+}
+
+test "invalid utf8 and utf16 sequences become replacement char" {
+    // 0xFF 不是合法 UTF-8 起始字节。
+    var bad: [UInt8] = [0x41, 0xFF, 0x42];
+    let decoded = w::bytes_to_string(&bad);
+    assert(decoded.starts_with("A"), "leading byte preserved");
+    assert(decoded.ends_with("B"), "trailing byte preserved");
+    let units = w::utf8_to_utf16(decoded);
+    assert(units.len() == 3, "A + U+FFFD + B");
+    assert((units[1] as Int) == 0xFFFD, "replacement unit");
+
+    // 孤立高代理项 → U+FFFD。
+    var lone: [UInt16] = [0xD83D, 0x0041];
+    let text = w::utf16_to_utf8(&lone);
+    assert(text.len() == 4, "U+FFFD (3 UTF-8 bytes) + A");
+    assert(text.ends_with("A"), "lone high surrogate replaced");
+    // 孤立低代理项 → U+FFFD。
+    var lone_low: [UInt16] = [0xDE00];
+    let replacement = w::utf16_to_utf8(&lone_low);
+    assert(replacement.len() == 3, "lone low surrogate becomes U+FFFD");
+}
+
+test "string and byte helpers" {
+    let bytes = bytes_of("Tess");
+    assert(bytes.len() == 4, "byte length");
+    assert((bytes[0] as Int) == 84, "T");
+    assert(text_of(bytes) == "Tess", "bytes round trip");
+
+    let cjk_bytes = bytes_of("窗");
+    assert(cjk_bytes.len() == 3, "3 UTF-8 bytes");
+    assert((cjk_bytes[0] as Int) == 0xE7, "first byte");
+    assert(text_of(cjk_bytes) == "窗", "cjk bytes round trip");
+}

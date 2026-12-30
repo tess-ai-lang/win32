@@ -18,9 +18,12 @@ Guidance for AI assistants and developers working in this repository.
 
 ## Current state
 
-- 仓库处于初始化阶段：仅有 `doc/`（开发手册与项目规范）、`.agents/skills/`（协作技能）、`.orbit/`（本地 MCP 配置，不入库）、`LICENSE`、`README.md`（占位，仅一行）。
-- **尚无** `VERSION`、`tess.toml`、`build.ps1`、`src/`、`tests/`、`examples/`、完整 `README.md`；也尚无任何 Win32 封装实现。后续任务按 `doc/Tess项目规范.md` 逐层落地。
-- 本机已安装 `tessc 0.6.25.0`（`/c/Users/inmou/AppData/Local/Programs/Tess/tessc`）；尚无其它已安装依赖。
+- 已落地 Win32 窗体能力（版本 `0.1.0`）：`VERSION`、`tess.toml`（49 个导出）、`build.ps1`、`README.md`（完整导出 API 表）。
+- 源码 `src/win32/`：`tess.win32.tess`（根导出层）、`window.tess`（封装层：窗口类/窗体/标准控件/消息循环/GDI 绘制）、`win32.tess`（纯逻辑层：WNDCLASSEXW/MSG/RECT 布局常量、错误消息、UTF-8↔UTF-16、内存辅助）、`win.tess`（kernel32+user32+gdi32 后端）、`posix.tess`（签名一致的占位后端，全部返回 not supported）。
+- 窗口过程固定为 `DefWindowProcW`（经 `GetProcAddress` 取地址，`extern fn` 不支持函数指针），故不支持自定义 WndProc/控件事件回调；标准窗体主循环用 `window_loop(hwnd)`（`DefWindowProcW` 处理 `WM_CLOSE` 只销毁窗口不投递 `WM_QUIT`，`window_run()` 仅在收到 `WM_QUIT` 时退出）；GDI 绘制为立即模式。
+- 测试 `tests/`：`win32_logic_test.tess`（10 个单测）、`win32_backend_test.tess`（6 个实测，含真实窗口生命周期、消息泵、`window_loop`）、`win32_plugin_smoke.tess`（覆盖 49 个导出中的 48 个，模态 `message_box` 由示例 `messagebox` 子命令人工验证）。
+- 示例 `examples/`：`tess.toml`、`build.ps1`、`README.md`、`src/main.tess`（子命令 `info` / `demo` / `window` / `messagebox`）。
+- 本机 `tessc 0.6.25.0`；全部验证闭环已在本机 Windows 实测通过（`build.ps1` win 与 posix、两项 `tessc test`、`tessc run` 冒烟、`examples demo` 输出 `win32: ok`、`tessc fmt --check`）。POSIX 后端仅做编译校验，未在 Linux 实测。
 
 ## Important constraints
 
@@ -38,45 +41,49 @@ Guidance for AI assistants and developers working in this repository.
 
 ## Commands
 
-以下命令按 `doc/Tess项目规范.md` 约定执行（`<name>` 为本仓库领域短名，预计为 `win32`；目录落地后生效）：
+以下命令按 `doc/Tess项目规范.md` 约定执行（`<name>` = `win32`）：
 
 ```bash
 tessc fmt src tests examples/src
-tessc check --diagnostics=json src/<name> tests examples/src
-tessc test --format=json tests/<name>_logic_test.tess
-tessc test --format=json tests/<name>_backend_test.tess
-powershell -File build.ps1                       # 构建 dist/tess.<name>.<version>.tlb
-powershell -File build.ps1 -Platform posix       # 校验 POSIX 后端可编译（Linux 宿主实测）
-tessc run tests/<name>_plugin_smoke.tess         # 插件导出层冒烟（覆盖全部导出）
+tessc check --diagnostics=json src/win32 tests examples/src
+tessc test --format=json tests/win32_logic_test.tess
+tessc test --format=json tests/win32_backend_test.tess
+powershell -File build.ps1                       # 构建 dist/tess.win32.0.1.0.tlb
+powershell -File build.ps1 -Platform posix       # 校验 POSIX 后端可编译（注意会覆盖 dist 产物，随后重建 win）
+tessc run tests/win32_plugin_smoke.tess          # 插件导出层冒烟 → win32 plugin smoke: ok
 powershell -File build.ps1 -OutputDir examples/libs && powershell -File examples/build.ps1
-examples/dist/<pkg>_examples.exe demo            # 示例端到端
+examples/dist/tess_win32_examples.exe demo       # 示例端到端 → win32: ok
+examples/dist/tess_win32_examples.exe window     # 交互式标准窗体（人工验证，关闭窗口退出）
 tessc fmt --check src tests examples/src
 ```
+
+- 实测踩坑：`tessc fmt` 不会把 `format!` 修成 `format`，写测试时勿用宏写法；显示中的窗体若被 `message_poll` 取出 `WM_PAINT` 后直接 `message_release`（不分发），系统会持续重新投递 `WM_PAINT`，清空队列请用 `message_pump`/分发；`WM_SIZE`、`WM_CLOSE` 经 `DefWindowProcW` 可能再排队 `WM_PAINT`。
 
 - 退出码：`0` 成功；`1` 编译错误/测试失败；`2` 参数、IO 或工具链错误。
 - 诊断按稳定错误码（`E1xxx`–`E9xxx`、`R1xxx`）修复，不靠猜测。
 
 ## Layout and conventions
 
-目标目录布局（落地时遵循 `doc/Tess项目规范.md` §1.1）：
+目录布局（遵循 `doc/Tess项目规范.md` §1.1）：
 
 ```text
 <repo>/
-├── VERSION                 # 与 tess.toml [package].version 一致
-├── tess.toml               # L2 插件清单（[lib.exports] 与根模块 pub fn 一一对应）
-├── build.ps1               # 打包脚本，产出 dist/tess.<name>.<version>.tlb（UTF-8 无 BOM）
+├── VERSION                 # 0.1.0（与 tess.toml [package].version 一致）
+├── tess.toml               # L2 插件清单（[lib.exports] 49 项与根模块 pub fn 一一对应）
+├── build.ps1               # 打包脚本，产出 dist/tess.win32.<version>.tlb（UTF-8 无 BOM）
 ├── README.md               # 项目说明、构建、宿主接入、完整导出 API 表
 ├── CLAUDE.md
 ├── LICENSE
 ├── .gitignore
 ├── doc/                    # 开发手册与项目规范（既有）
-├── src/<name>/
-│   ├── tess.<name>.tess    # 插件根模块与扁平导出层
-│   ├── <domain>.tess       # 纯逻辑层（无 extern，可单测）
-│   ├── win.tess            # Windows 后端（kernel32 等）
-│   └── posix.tess          # POSIX 后端（libc 等）
-├── tests/                  # <name>_logic_test.tess / _backend_test.tess / _plugin_smoke.tess
-├── examples/               # 独立示例工程（tess.toml/build.ps1/src/main.tess/libs/dist）
+├── src/win32/
+│   ├── tess.win32.tess     # 插件根模块与扁平导出层
+│   ├── window.tess         # 封装层（窗口类/窗体/控件/消息循环/GDI 绘制）
+│   ├── win32.tess          # 纯逻辑层（布局常量、错误消息、UTF-8↔UTF-16、内存辅助）
+│   ├── win.tess            # Windows 后端（kernel32 + user32 + gdi32）
+│   └── posix.tess          # POSIX 后端（签名一致的占位实现）
+├── tests/                  # win32_logic_test / win32_backend_test / win32_plugin_smoke
+├── examples/               # 独立示例工程（tess.toml/build.ps1/README.md/src/main.tess/libs/dist）
 ├── dist/  output/  libs/   # 构建产物与依赖 .tlb（按 .gitignore 处理）
 └── .agents/                # EAZY.RAG 协作技能（不改）
 ```

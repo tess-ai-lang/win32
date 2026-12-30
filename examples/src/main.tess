@@ -1,0 +1,183 @@
+// Tess.Win32 示例项目（独立 L2 插件宿主，单入口 + 子命令）
+// 运行（在 examples 目录下）：
+//   tessc run src/main.tess -- info
+//   tessc run src/main.tess -- demo
+//   tessc run src/main.tess -- window [title]
+//   tessc run src/main.tess -- messagebox
+
+import std::cli;
+import plugin::tess_win32;
+
+fn print_usage() -> Unit {
+    eprintln("usage: tess_win32_examples <command> [args]");
+    eprintln("  info               show package, platform and screen information");
+    eprintln("  demo               automated self-check of the windowing APIs (prints 'win32: ok')");
+    eprintln("  window [title]     open a standard window with controls until the user closes it");
+    eprintln("  messagebox         show a modal message box");
+    return;
+}
+
+fn cmd_info() -> Result<Unit, Error> {
+    let name = tess_win32::package_name()?;
+    let version = tess_win32::package_version()?;
+    let platform = tess_win32::package_platform()?;
+    let host = tess_win32::current_platform()?;
+    print(format("{} {} ({}) host={}\n", name, version, platform, host));
+    if (tess_win32::is_platform_supported()?) {
+        let width = tess_win32::screen_width()?;
+        let height = tess_win32::screen_height()?;
+        print(format("screen: {}x{}\n", width, height));
+    } else {
+        print("win32 windowing is not supported on this platform\n");
+    }
+    return ok(());
+}
+
+fn cmd_messagebox() -> Result<Unit, Error> {
+    let text = "Tess.Win32 标准消息框";
+    let caption = "Tess.Win32";
+    // MB_OK | MB_ICONINFORMATION
+    let flags = 0x00000040;
+    let code = tess_win32::message_box(&text, &caption, flags)?;
+    print(format("message box result: {}\n", code));
+    return ok(());
+}
+
+fn cmd_demo() -> Result<Unit, Error> {
+    let class_name = "TessWin32ExamplesDemo";
+    let atom = tess_win32::register_class(&class_name)?;
+    if (atom <= 0) {
+        return err(Error::new("register_class returned a zero atom"));
+    }
+    let title = "Tess.Win32 demo";
+    let style = tess_win32::default_window_style()?;
+    let hwnd = tess_win32::create_window(&class_name, &title, 140, 140, 520, 340, style)?;
+    if (hwnd <= 0) {
+        return err(Error::new("create_window returned a zero handle"));
+    }
+
+    // 标题往返
+    let caption = "Tess.Win32 示例窗体";
+    tess_win32::set_title(hwnd, &caption)?;
+    let actual = tess_win32::get_title(hwnd)?;
+    if (actual != caption) {
+        return err(Error::new(format("title round trip failed: {}", actual)));
+    }
+
+    // 标准控件：标签 / 编辑框 / 按钮 / 复选框
+    let label_kind = "label";
+    let label_text = "标准控件：";
+    let label = tess_win32::create_control(&label_kind, hwnd, &label_text, 16, 16, 120, 22, 301)?;
+    let edit_kind = "edit";
+    let default_text = "hello tess";
+    let edit = tess_win32::create_control(&edit_kind, hwnd, &default_text, 16, 46, 200, 26, 302)?;
+    let button_kind = "button";
+    let button_text = "确定";
+    let button = tess_win32::create_control(&button_kind, hwnd, &button_text, 16, 84, 96, 28, 303)?;
+    let check_kind = "checkbox";
+    let check_text = "启用";
+    let check = tess_win32::create_control(&check_kind, hwnd, &check_text, 128, 88, 96, 24, 304)?;
+    if (label <= 0 || edit <= 0 || button <= 0 || check <= 0) {
+        return err(Error::new("create_control returned a zero handle"));
+    }
+
+    // GDI 绘制：填充矩形 + 文本
+    let white = tess_win32::rgb(250, 250, 250)?;
+    let navy = tess_win32::rgb(20, 40, 120)?;
+    tess_win32::fill_rect(hwnd, 0, 130, 520, 200, white)?;
+    let heading = "Tess.Win32 标准 Windows 窗体";
+    tess_win32::draw_text(hwnd, 20, 150, &heading, navy)?;
+
+    // 显示窗体并重绘
+    let cmd_show = tess_win32::default_show_command()?;
+    tess_win32::show_window(hwnd, cmd_show)?;
+    tess_win32::update_window(hwnd)?;
+
+    // 自检消息通路：投递 WM_CLOSE，主循环在窗体销毁后以 0 退出
+    let wm_close = tess_win32::message_close()?;
+    tess_win32::post_message(hwnd, wm_close, 0, 0)?;
+    let code = tess_win32::window_loop(hwnd)?;
+    if (code != 0) {
+        return err(Error::new(format("unexpected window loop exit code {}", code)));
+    }
+
+    tess_win32::unregister_class(&class_name)?;
+    print("win32: ok\n");
+    return ok(());
+}
+
+fn cmd_window() -> Result<Unit, Error> {
+    let args = cli::args();
+    var title = "Tess.Win32 窗体";
+    if (args.len() >= 3) {
+        title = args[2];
+    }
+
+    let class_name = "TessWin32ExamplesApp";
+    let atom = tess_win32::register_class(&class_name)?;
+    if (atom <= 0) {
+        return err(Error::new("register_class returned a zero atom"));
+    }
+    let style = tess_win32::default_window_style()?;
+    let hwnd = tess_win32::create_window(&class_name, &title, 140, 140, 640, 420, style)?;
+    if (hwnd <= 0) {
+        return err(Error::new("create_window returned a zero handle"));
+    }
+
+    let label_kind = "label";
+    let label_text = "名称：";
+    let label = tess_win32::create_control(&label_kind, hwnd, &label_text, 20, 20, 100, 22, 401)?;
+    let edit_kind = "edit";
+    let default_text = "Tess.Win32";
+    let edit = tess_win32::create_control(&edit_kind, hwnd, &default_text, 20, 48, 240, 26, 402)?;
+    let button_kind = "button";
+    let button_text = "确定";
+    let button = tess_win32::create_control(&button_kind, hwnd, &button_text, 20, 86, 96, 28, 403)?;
+    let check_kind = "checkbox";
+    let check_text = "显示提示";
+    let check = tess_win32::create_control(&check_kind, hwnd, &check_text, 132, 90, 128, 24, 404)?;
+    if (label <= 0 || edit <= 0 || button <= 0 || check <= 0) {
+        return err(Error::new("create_control returned a zero handle"));
+    }
+
+    let background = tess_win32::rgb(245, 248, 255)?;
+    let navy = tess_win32::rgb(20, 40, 120)?;
+    tess_win32::fill_rect(hwnd, 0, 130, 640, 290, background)?;
+    let heading = "这是一个标准的 Windows 窗体（Tess.Win32 L2 插件）";
+    tess_win32::draw_text(hwnd, 20, 150, &heading, navy)?;
+    let hint = "关闭窗口即退出消息循环";
+    tess_win32::draw_text(hwnd, 20, 180, &hint, navy)?;
+
+    let cmd_show = tess_win32::default_show_command()?;
+    tess_win32::show_window(hwnd, cmd_show)?;
+    tess_win32::update_window(hwnd)?;
+    print("close the window to exit\n");
+
+    let code = tess_win32::window_loop(hwnd)?;
+    tess_win32::unregister_class(&class_name)?;
+    print(format("window closed (code {})\n", code));
+    return ok(());
+}
+
+fn main() -> Result<Unit, Error> {
+    let args = cli::args();
+    if (args.len() < 2) {
+        print_usage();
+        return err(Error::new("missing command"));
+    }
+    let command = args[1];
+    if (command == "info") {
+        return cmd_info();
+    }
+    if (command == "demo") {
+        return cmd_demo();
+    }
+    if (command == "window") {
+        return cmd_window();
+    }
+    if (command == "messagebox") {
+        return cmd_messagebox();
+    }
+    print_usage();
+    return err(Error::new(format("unknown command: {}", command)));
+}

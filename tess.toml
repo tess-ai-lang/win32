@@ -1,0 +1,66 @@
+[package]
+name = "tess_win32"
+version = "0.1.0"
+
+[lib]
+kind = "cdylib"
+root = "src/win32/tess.win32.tess"
+abi = "c"
+abi-version = 1
+
+[lib.exports]
+package_name = { symbol = "tess_win32_package_name" }
+package_version = { symbol = "tess_win32_package_version" }
+package_platform = { symbol = "tess_win32_package_platform" }
+current_platform = { symbol = "tess_win32_current_platform" }
+is_platform_supported = { symbol = "tess_win32_is_platform_supported" }
+default_window_style = { symbol = "tess_win32_default_window_style" }
+default_show_command = { symbol = "tess_win32_default_show_command" }
+message_close = { symbol = "tess_win32_message_close" }
+message_destroy = { symbol = "tess_win32_message_destroy" }
+message_quit = { symbol = "tess_win32_message_quit" }
+is_error_kind = { symbol = "tess_win32_is_error_kind" }
+is_invalid_argument = { symbol = "tess_win32_is_invalid_argument" }
+is_win32_error = { symbol = "tess_win32_is_win32_error" }
+is_not_supported = { symbol = "tess_win32_is_not_supported" }
+is_out_of_memory = { symbol = "tess_win32_is_out_of_memory" }
+is_closed = { symbol = "tess_win32_is_closed" }
+rgb = { symbol = "tess_win32_rgb" }
+utf16_length = { symbol = "tess_win32_utf16_length" }
+screen_width = { symbol = "tess_win32_screen_width" }
+screen_height = { symbol = "tess_win32_screen_height" }
+register_class = { symbol = "tess_win32_register_class" }
+unregister_class = { symbol = "tess_win32_unregister_class" }
+create_window = { symbol = "tess_win32_create_window" }
+destroy_window = { symbol = "tess_win32_destroy_window" }
+quit_window = { symbol = "tess_win32_quit_window" }
+show_window = { symbol = "tess_win32_show_window" }
+update_window = { symbol = "tess_win32_update_window" }
+is_window = { symbol = "tess_win32_is_window" }
+set_title = { symbol = "tess_win32_set_title" }
+get_title = { symbol = "tess_win32_get_title" }
+move_window = { symbol = "tess_win32_move_window" }
+post_message = { symbol = "tess_win32_post_message" }
+send_message = { symbol = "tess_win32_send_message" }
+message_pump = { symbol = "tess_win32_message_pump" }
+window_run = { symbol = "tess_win32_window_run" }
+window_loop = { symbol = "tess_win32_window_loop" }
+message_poll = { symbol = "tess_win32_message_poll" }
+message_id = { symbol = "tess_win32_message_id" }
+message_hwnd = { symbol = "tess_win32_message_hwnd" }
+message_wparam = { symbol = "tess_win32_message_wparam" }
+message_lparam = { symbol = "tess_win32_message_lparam" }
+message_status = { symbol = "tess_win32_message_status" }
+message_translate = { symbol = "tess_win32_message_translate" }
+message_dispatch = { symbol = "tess_win32_message_dispatch" }
+message_release = { symbol = "tess_win32_message_release" }
+create_control = { symbol = "tess_win32_create_control" }
+message_box = { symbol = "tess_win32_message_box" }
+fill_rect = { symbol = "tess_win32_fill_rect" }
+draw_text = { symbol = "tess_win32_draw_text" }
+
+[build]
+plugin-mode = "static"
+
+[plugins.tess_win32]
+tlb = "dist/tess.win32.0.1.0.tlb"

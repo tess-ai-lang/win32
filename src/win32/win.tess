@@ -1,0 +1,459 @@
+// Tess.Win32 — Windows x86-64 后端（kernel32.dll + user32.dll + gdi32.dll）
+//
+// 用法：import "win.tess" as backend;
+// 设计：系统调用全部经 extern fn 声明并集中在尽量小的 unsafe 块内；
+// 参数与返回值只使用 Int / Bool / Unit，结构体与宽字符串由调用方（window.tess 封装层）
+// 按 win32.tess 中的布局常量在原生内存中构造后以 Int 地址传入。
+// 平台无关的构造逻辑（布局、UTF-16 转换、错误消息）在 win32.tess 纯逻辑层。
+
+import std::string;
+import "win32.tess" as w;
+
+// ---- kernel32（默认库） ----
+extern fn GetModuleHandleW(module: Int) -> Int;
+extern fn LoadLibraryW(name: Int) -> Int;
+extern fn GetProcAddress(module: Int, name: Int) -> Int;
+extern fn GetLastError() -> Int;
+extern fn GetProcessHeap() -> Int;
+extern fn HeapAlloc(heap: Int, flags: Int, bytes: Int) -> Int;
+extern fn HeapFree(heap: Int, flags: Int, memory: Int) -> Int;
+extern fn Sleep(ms: Int) -> Unit;
+
+// ---- user32.dll ----
+extern "user32.dll" fn RegisterClassExW(window_class: Int) -> Int;
+extern "user32.dll" fn UnregisterClassW(class_name: Int, instance: Int) -> Int;
+extern "user32.dll" fn CreateWindowExW(exstyle: Int, class_name: Int, window_name: Int, style: Int, x: Int, y: Int, width: Int, height: Int, parent: Int, menu: Int, instance: Int, param: Int) -> Int;
+extern "user32.dll" fn DestroyWindow(hwnd: Int) -> Int;
+extern "user32.dll" fn ShowWindow(hwnd: Int, cmd_show: Int) -> Int;
+extern "user32.dll" fn UpdateWindow(hwnd: Int) -> Int;
+extern "user32.dll" fn IsWindow(hwnd: Int) -> Int;
+extern "user32.dll" fn GetMessageW(msg: Int, hwnd: Int, filter_min: Int, filter_max: Int) -> Int;
+extern "user32.dll" fn PeekMessageW(msg: Int, hwnd: Int, filter_min: Int, filter_max: Int, remove: Int) -> Int;
+extern "user32.dll" fn TranslateMessage(msg: Int) -> Int;
+extern "user32.dll" fn DispatchMessageW(msg: Int) -> Int;
+extern "user32.dll" fn PostQuitMessage(exit_code: Int) -> Unit;
+extern "user32.dll" fn PostMessageW(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Int;
+extern "user32.dll" fn SendMessageW(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Int;
+extern "user32.dll" fn SetWindowTextW(hwnd: Int, text: Int) -> Int;
+extern "user32.dll" fn GetWindowTextW(hwnd: Int, buffer: Int, max_count: Int) -> Int;
+extern "user32.dll" fn GetWindowTextLengthW(hwnd: Int) -> Int;
+extern "user32.dll" fn MoveWindow(hwnd: Int, x: Int, y: Int, width: Int, height: Int, repaint: Int) -> Int;
+extern "user32.dll" fn MessageBoxW(hwnd: Int, text: Int, caption: Int, kind: Int) -> Int;
+extern "user32.dll" fn LoadCursorW(instance: Int, cursor_name: Int) -> Int;
+extern "user32.dll" fn GetDC(hwnd: Int) -> Int;
+extern "user32.dll" fn ReleaseDC(hwnd: Int, hdc: Int) -> Int;
+extern "user32.dll" fn FillRect(hdc: Int, rect: Int, brush: Int) -> Int;
+extern "user32.dll" fn GetSystemMetrics(index: Int) -> Int;
+
+// ---- gdi32.dll ----
+extern "gdi32.dll" fn CreateSolidBrush(color: Int) -> Int;
+extern "gdi32.dll" fn DeleteObject(obj: Int) -> Int;
+extern "gdi32.dll" fn SetTextColor(hdc: Int, color: Int) -> Int;
+extern "gdi32.dll" fn SetBkMode(hdc: Int, mode: Int) -> Int;
+extern "gdi32.dll" fn TextOutW(hdc: Int, x: Int, y: Int, text: Int, count: Int) -> Int;
+
+// ---- 平台判定 ----
+
+pub fn is_platform_supported() -> Bool {
+    return true;
+}
+
+// ---- 原生内存 ----
+
+pub fn alloc_zero(size: Int) -> Int {
+    if (size <= 0) {
+        return 0;
+    }
+    var heap: Int = 0;
+    var ptr: Int = 0;
+    unsafe {
+        heap = GetProcessHeap();
+        if (heap != 0) {
+            ptr = HeapAlloc(heap, 8, size);
+        }
+    };
+    if (ptr == 0) {
+        return 0;
+    }
+    w::mem_zero(ptr, size);
+    return ptr;
+}
+
+pub fn free_mem(ptr: Int) -> Unit {
+    if (ptr == 0) {
+        return;
+    }
+    var heap: Int = 0;
+    unsafe {
+        heap = GetProcessHeap();
+        if (heap != 0) {
+            HeapFree(heap, 0, ptr);
+        }
+    };
+    return;
+}
+
+// ---- 模块与符号 ----
+
+/// 当前可执行模块句柄（GetModuleHandleW(NULL)）。
+pub fn module_handle() -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = GetModuleHandleW(0);
+    };
+    return handle;
+}
+
+fn wide_cstr(text: String) -> Int {
+    let units = w::utf8_to_utf16(text);
+    let bytes = (units.len() + 1) * 2;
+    let buffer = alloc_zero(bytes);
+    if (buffer == 0) {
+        return 0;
+    }
+    w::write_utf16_cstr(buffer, &units);
+    return buffer;
+}
+
+fn ansi_cstr(text: String) -> Int {
+    let n = text.len();
+    let buffer = alloc_zero(n + 1);
+    if (buffer == 0) {
+        return 0;
+    }
+    let source = text.to_string();
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(source, i);
+        w::store_u8_at(buffer, i, b);
+        i += 1;
+    }
+    w::store_u8_at(buffer, n, 0);
+    return buffer;
+}
+
+/// 解析符号地址：`library` 为空表示当前模块，否则按库名（`user32.dll` 等）加载后查找。
+pub fn symbol_address(library: String, symbol: String) -> Int {
+    if (symbol.len() == 0) {
+        return 0;
+    }
+    var module: Int = 0;
+    if (library.len() == 0) {
+        module = module_handle();
+    } else {
+        let library_wide = wide_cstr(library);
+        if (library_wide == 0) {
+            return 0;
+        }
+        var handle: Int = 0;
+        unsafe {
+            handle = GetModuleHandleW(library_wide);
+            if (handle == 0) {
+                handle = LoadLibraryW(library_wide);
+            }
+        };
+        free_mem(library_wide);
+        module = handle;
+    }
+    if (module == 0) {
+        return 0;
+    }
+    let symbol_ansi = ansi_cstr(symbol);
+    if (symbol_ansi == 0) {
+        return 0;
+    }
+    var address: Int = 0;
+    unsafe {
+        address = GetProcAddress(module, symbol_ansi);
+    };
+    free_mem(symbol_ansi);
+    return address;
+}
+
+pub fn last_error() -> Int {
+    var code: Int = 0;
+    unsafe {
+        code = GetLastError();
+    };
+    return code & 0xFFFFFFFF;
+}
+
+// ---- 窗口类与窗口 ----
+
+pub fn register_class(class_utf16: Int, wndproc: Int, brush: Int, cursor: Int, instance: Int) -> Int {
+    let block = alloc_zero(w::WNDCLASSEX_SIZE);
+    if (block == 0) {
+        return 0;
+    }
+    // cbSize（4 字节）与 style（4 字节）打包为一个 8 字节零值写入。
+    w::store_ptr(block, w::WNDCLASSEX_OFF_CB_SIZE, w::WNDCLASSEX_SIZE);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_WNDPROC, wndproc);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_CLS_EXTRA, 0);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_INSTANCE, instance);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_ICON, 0);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_CURSOR, cursor);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_BACKGROUND, brush);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_MENU, 0);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_CLASS_NAME, class_utf16);
+    w::store_ptr(block, w::WNDCLASSEX_OFF_ICON_SMALL, 0);
+    var atom: Int = 0;
+    unsafe {
+        atom = RegisterClassExW(block);
+    };
+    free_mem(block);
+    return atom & 0xFFFF;
+}
+
+pub fn unregister_class(class_utf16: Int, instance: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = UnregisterClassW(class_utf16, instance);
+    };
+    return rc;
+}
+
+pub fn create_window(exstyle: Int, class_utf16: Int, title_utf16: Int, style: Int, x: Int, y: Int, width: Int, height: Int, parent: Int, menu: Int, instance: Int) -> Int {
+    var hwnd: Int = 0;
+    unsafe {
+        hwnd = CreateWindowExW(exstyle, class_utf16, title_utf16, style, x, y, width, height, parent, menu, instance, 0);
+    };
+    return hwnd;
+}
+
+pub fn destroy_window(hwnd: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = DestroyWindow(hwnd);
+    };
+    return rc;
+}
+
+pub fn show_window(hwnd: Int, cmd_show: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = ShowWindow(hwnd, cmd_show);
+    };
+    return rc;
+}
+
+pub fn update_window(hwnd: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = UpdateWindow(hwnd);
+    };
+    return rc;
+}
+
+pub fn is_window(hwnd: Int) -> Bool {
+    if (hwnd <= 0) {
+        return false;
+    }
+    var rc: Int = 0;
+    unsafe {
+        rc = IsWindow(hwnd);
+    };
+    return rc != 0;
+}
+
+// ---- 消息 ----
+
+/// GetMessageW：返回 1（取到消息）、0（WM_QUIT）或 -1（出错）。
+pub fn get_message(msg: Int, hwnd: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = GetMessageW(msg, hwnd, 0, 0);
+    };
+    return w::sign_extend_i32(rc);
+}
+
+/// PeekMessageW：返回非 0 表示取到消息。
+pub fn peek_message(msg: Int, hwnd: Int, remove: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = PeekMessageW(msg, hwnd, 0, 0, remove);
+    };
+    return w::sign_extend_i32(rc);
+}
+
+pub fn translate_message(msg: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = TranslateMessage(msg);
+    };
+    return rc;
+}
+
+pub fn dispatch_message(msg: Int) -> Int {
+    var value: Int = 0;
+    unsafe {
+        value = DispatchMessageW(msg);
+    };
+    return w::sign_extend_i32(value);
+}
+
+pub fn post_quit(exit_code: Int) -> Unit {
+    unsafe {
+        PostQuitMessage(exit_code);
+    };
+    return;
+}
+
+pub fn post_message(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = PostMessageW(hwnd, msg, wparam, lparam);
+    };
+    return rc;
+}
+
+pub fn send_message(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Int {
+    var value: Int = 0;
+    unsafe {
+        value = SendMessageW(hwnd, msg, wparam, lparam);
+    };
+    return w::sign_extend_i32(value);
+}
+
+// ---- 窗口文本与位置 ----
+
+pub fn set_window_text(hwnd: Int, text_utf16: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = SetWindowTextW(hwnd, text_utf16);
+    };
+    return rc;
+}
+
+pub fn get_window_text(hwnd: Int, buffer: Int, capacity: Int) -> Int {
+    var count: Int = 0;
+    unsafe {
+        count = GetWindowTextW(hwnd, buffer, capacity);
+    };
+    return w::sign_extend_i32(count);
+}
+
+pub fn get_window_text_length(hwnd: Int) -> Int {
+    var length: Int = 0;
+    unsafe {
+        length = GetWindowTextLengthW(hwnd);
+    };
+    return w::sign_extend_i32(length);
+}
+
+pub fn move_window(hwnd: Int, x: Int, y: Int, width: Int, height: Int, repaint: Bool) -> Int {
+    var flag: Int = 0;
+    if (repaint) {
+        flag = 1;
+    }
+    var rc: Int = 0;
+    unsafe {
+        rc = MoveWindow(hwnd, x, y, width, height, flag);
+    };
+    return rc;
+}
+
+pub fn message_box(hwnd: Int, text_utf16: Int, caption_utf16: Int, kind: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = MessageBoxW(hwnd, text_utf16, caption_utf16, kind);
+    };
+    return w::sign_extend_i32(rc);
+}
+
+// ---- 光标、画刷与系统度量 ----
+
+pub fn load_arrow_cursor() -> Int {
+    var cursor: Int = 0;
+    unsafe {
+        cursor = LoadCursorW(0, w::IDC_ARROW);
+    };
+    return cursor;
+}
+
+pub fn window_brush() -> Int {
+    return w::COLOR_WINDOW_BRUSH;
+}
+
+pub fn screen_metric(index: Int) -> Int {
+    var value: Int = 0;
+    unsafe {
+        value = GetSystemMetrics(index);
+    };
+    return w::sign_extend_i32(value);
+}
+
+pub fn sleep_ms(ms: Int) -> Unit {
+    if (ms <= 0) {
+        return;
+    }
+    unsafe {
+        Sleep(ms);
+    };
+    return;
+}
+
+// ---- GDI 绘制 ----
+
+pub fn get_dc(hwnd: Int) -> Int {
+    var hdc: Int = 0;
+    unsafe {
+        hdc = GetDC(hwnd);
+    };
+    return hdc;
+}
+
+pub fn release_dc(hwnd: Int, hdc: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = ReleaseDC(hwnd, hdc);
+    };
+    return rc;
+}
+
+pub fn create_solid_brush(color: Int) -> Int {
+    var brush: Int = 0;
+    unsafe {
+        brush = CreateSolidBrush(color);
+    };
+    return brush;
+}
+
+pub fn delete_object(obj: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = DeleteObject(obj);
+    };
+    return rc;
+}
+
+pub fn fill_rect(hdc: Int, rect: Int, brush: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = FillRect(hdc, rect, brush);
+    };
+    return rc;
+}
+
+pub fn set_text_color(hdc: Int, color: Int) -> Int {
+    var previous: Int = 0;
+    unsafe {
+        previous = SetTextColor(hdc, color);
+    };
+    return previous;
+}
+
+pub fn set_bk_mode(hdc: Int, mode: Int) -> Int {
+    var previous: Int = 0;
+    unsafe {
+        previous = SetBkMode(hdc, mode);
+    };
+    return previous;
+}
+
+pub fn text_out(hdc: Int, x: Int, y: Int, text_utf16: Int, count: Int) -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = TextOutW(hdc, x, y, text_utf16, count);
+    };
+    return rc;
+}

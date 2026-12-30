@@ -12,3 +12,5 @@ deploy/win64/packages
 *.exe
 examples/*.tlb
 .orbit/
+
+examples/libs/*.tlb

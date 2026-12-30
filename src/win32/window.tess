@@ -1,0 +1,661 @@
+// Tess.Win32 窗口封装层（窗口类、窗体、消息循环、标准控件与 GDI 绘制）
+//
+// 职责：参数校验、宽字符串（UTF-16）原生缓冲构造与释放、句柄有效性检查、
+// Win32 错误码映射为统一 `{kind}: {detail}` 错误消息、原生控制块生命周期管理。
+// 平台差异全部经 win.tess / posix.tess（默认 import "win.tess"）后端隔离。
+
+import "win32.tess" as w;
+import "win.tess" as backend;
+
+// ---- 内部辅助 ----
+
+fn not_supported_error(api: String) -> Error {
+    return Error::new(w::not_supported_message(api));
+}
+
+fn platform_problem(api: String) -> String {
+    if (!backend::is_platform_supported()) {
+        return w::not_supported_message(api);
+    }
+    return "";
+}
+
+fn window_problem(hwnd: Int, api: String) -> String {
+    let platform = platform_problem(api);
+    if (platform.len() > 0) {
+        return platform;
+    }
+    if (!backend::is_window(hwnd)) {
+        return w::closed_message("window");
+    }
+    return "";
+}
+
+/// 将 Tess 字符串编码为 NUL 终止的 UTF-16 原生缓冲；失败返回 0。
+/// 调用方负责用 `backend::free_mem` 释放。
+fn alloc_wide(text: String) -> Int {
+    let units = w::utf8_to_utf16(text);
+    let buffer = backend::alloc_zero((units.len() + 1) * 2);
+    if (buffer == 0) {
+        return 0;
+    }
+    w::write_utf16_cstr(buffer, &units);
+    return buffer;
+}
+
+// ---- 平台能力 ----
+
+pub fn is_supported() -> Bool {
+    return backend::is_platform_supported();
+}
+
+pub fn screen_width() -> Int {
+    if (!backend::is_platform_supported()) {
+        return 0;
+    }
+    return backend::screen_metric(w::SM_CXSCREEN);
+}
+
+pub fn screen_height() -> Int {
+    if (!backend::is_platform_supported()) {
+        return 0;
+    }
+    return backend::screen_metric(w::SM_CYSCREEN);
+}
+
+// ---- 窗口类 ----
+
+/// 注册窗口类（WNDCLASSEXW），使用 DefWindowProcW 作为窗口过程与系统窗口背景画刷。
+pub fn register_class(class_name: String) -> Result<Int, Error> {
+    let platform = platform_problem("register_class");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    if (class_name.len() == 0) {
+        return err(Error::new(w::invalid_argument_message("class name must not be empty")));
+    }
+    let wndproc = backend::symbol_address("user32.dll", "DefWindowProcW");
+    if (wndproc == 0) {
+        return err(Error::new(w::win32_failed_message("GetProcAddress", backend::last_error())));
+    }
+    let instance = backend::module_handle();
+    if (instance == 0) {
+        return err(Error::new(w::win32_failed_message("GetModuleHandleW", backend::last_error())));
+    }
+    let class_buffer = alloc_wide(class_name);
+    if (class_buffer == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let cursor = backend::load_arrow_cursor();
+    let brush = backend::window_brush();
+    let atom = backend::register_class(class_buffer, wndproc, brush, cursor, instance);
+    let code = backend::last_error();
+    backend::free_mem(class_buffer);
+    if (atom == 0) {
+        return err(Error::new(w::win32_failed_message("RegisterClassExW", code)));
+    }
+    return ok(atom);
+}
+
+/// 注销窗口类。
+pub fn unregister_class(class_name: String) -> Result<Unit, Error> {
+    let platform = platform_problem("unregister_class");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    if (class_name.len() == 0) {
+        return err(Error::new(w::invalid_argument_message("class name must not be empty")));
+    }
+    let instance = backend::module_handle();
+    let class_buffer = alloc_wide(class_name);
+    if (class_buffer == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let rc = backend::unregister_class(class_buffer, instance);
+    let code = backend::last_error();
+    backend::free_mem(class_buffer);
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("UnregisterClassW", code)));
+    }
+    return ok(());
+}
+
+// ---- 窗体生命周期 ----
+
+/// 创建顶层窗体（CreateWindowExW），返回 HWND。
+pub fn create_window(class_name: String, title: String, x: Int, y: Int, width: Int, height: Int, style: Int) -> Result<Int, Error> {
+    let platform = platform_problem("create_window");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    if (class_name.len() == 0) {
+        return err(Error::new(w::invalid_argument_message("class name must not be empty")));
+    }
+    if (width <= 0 || height <= 0) {
+        return err(Error::new(w::invalid_argument_message("width and height must be positive")));
+    }
+    let class_buffer = alloc_wide(class_name);
+    if (class_buffer == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let title_buffer = alloc_wide(title);
+    if (title_buffer == 0) {
+        backend::free_mem(class_buffer);
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let instance = backend::module_handle();
+    let hwnd = backend::create_window(0, class_buffer, title_buffer, style, x, y, width, height, 0, 0, instance);
+    let code = backend::last_error();
+    backend::free_mem(class_buffer);
+    backend::free_mem(title_buffer);
+    if (hwnd == 0) {
+        return err(Error::new(w::win32_failed_message("CreateWindowExW", code)));
+    }
+    return ok(hwnd);
+}
+
+/// 销毁窗体。
+pub fn destroy_window(hwnd: Int) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "destroy_window");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let rc = backend::destroy_window(hwnd);
+    let code = backend::last_error();
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("DestroyWindow", code)));
+    }
+    return ok(());
+}
+
+/// 销毁窗体并向线程消息队列投递 WM_QUIT（用于结束 `window_run` 循环）。
+pub fn quit_window(hwnd: Int, exit_code: Int) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "quit_window");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let rc = backend::destroy_window(hwnd);
+    let code = backend::last_error();
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("DestroyWindow", code)));
+    }
+    backend::post_quit(exit_code);
+    return ok(());
+}
+
+pub fn show_window(hwnd: Int, cmd_show: Int) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "show_window");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    backend::show_window(hwnd, cmd_show);
+    return ok(());
+}
+
+pub fn update_window(hwnd: Int) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "update_window");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let rc = backend::update_window(hwnd);
+    let code = backend::last_error();
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("UpdateWindow", code)));
+    }
+    return ok(());
+}
+
+pub fn is_window(hwnd: Int) -> Bool {
+    if (!backend::is_platform_supported()) {
+        return false;
+    }
+    return backend::is_window(hwnd);
+}
+
+// ---- 文本与位置 ----
+
+pub fn set_text(hwnd: Int, text: String) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "set_text");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let buffer = alloc_wide(text);
+    if (buffer == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let rc = backend::set_window_text(hwnd, buffer);
+    let code = backend::last_error();
+    backend::free_mem(buffer);
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("SetWindowTextW", code)));
+    }
+    return ok(());
+}
+
+pub fn get_text(hwnd: Int) -> Result<String, Error> {
+    let problem = window_problem(hwnd, "get_text");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let length = backend::get_window_text_length(hwnd);
+    if (length < 0) {
+        return err(Error::new(w::win32_failed_message("GetWindowTextLengthW", backend::last_error())));
+    }
+    let capacity = length + 2;
+    let buffer = backend::alloc_zero(capacity * 2);
+    if (buffer == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let count = backend::get_window_text(hwnd, buffer, capacity);
+    let code = backend::last_error();
+    if (count < 0) {
+        backend::free_mem(buffer);
+        return err(Error::new(w::win32_failed_message("GetWindowTextW", code)));
+    }
+    let text = w::read_utf16_text(buffer, capacity);
+    backend::free_mem(buffer);
+    return ok(text);
+}
+
+pub fn move_window(hwnd: Int, x: Int, y: Int, width: Int, height: Int) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "move_window");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    if (width <= 0 || height <= 0) {
+        return err(Error::new(w::invalid_argument_message("width and height must be positive")));
+    }
+    let rc = backend::move_window(hwnd, x, y, width, height, true);
+    let code = backend::last_error();
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("MoveWindow", code)));
+    }
+    return ok(());
+}
+
+// ---- 消息投递 ----
+
+pub fn post_message(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "post_message");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let rc = backend::post_message(hwnd, msg, wparam, lparam);
+    let code = backend::last_error();
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("PostMessageW", code)));
+    }
+    return ok(());
+}
+
+pub fn send_message(hwnd: Int, msg: Int, wparam: Int, lparam: Int) -> Result<Int, Error> {
+    let problem = window_problem(hwnd, "send_message");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let value = backend::send_message(hwnd, msg, wparam, lparam);
+    return ok(value);
+}
+
+// ---- 消息循环 ----
+
+/// 取一条消息（`timeout_ms < 0` 阻塞等待；`0` 立即返回；`> 0` 按 1 ms 步进轮询），
+/// 翻译并分发。返回：2 = 已分发非退出消息；1 = 空闲/超时；0 = 收到 WM_QUIT。
+pub fn pump(timeout_ms: Int) -> Result<Int, Error> {
+    let platform = platform_problem("message_pump");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    let msg = backend::alloc_zero(w::MSG_SIZE);
+    if (msg == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    var found = 0;
+    if (timeout_ms < 0) {
+        let rc = backend::get_message(msg, 0);
+        let code = backend::last_error();
+        if (rc == -1) {
+            backend::free_mem(msg);
+            return err(Error::new(w::win32_failed_message("GetMessageW", code)));
+        }
+        found = 1;
+    } else {
+        let rc0 = backend::peek_message(msg, 0, w::PM_REMOVE);
+        if (rc0 != 0) {
+            found = 1;
+        } else {
+            var waited = 0;
+            while (waited < timeout_ms && found == 0) {
+                backend::sleep_ms(1);
+                waited += 1;
+                let rc1 = backend::peek_message(msg, 0, w::PM_REMOVE);
+                if (rc1 != 0) {
+                    found = 1;
+                }
+            }
+        }
+    }
+    if (found == 0) {
+        backend::free_mem(msg);
+        return ok(1);
+    }
+    let message_id = w::load_u32_le(msg, w::MSG_OFF_MESSAGE);
+    if (message_id == w::WM_QUIT) {
+        backend::free_mem(msg);
+        return ok(0);
+    }
+    backend::translate_message(msg);
+    backend::dispatch_message(msg);
+    backend::free_mem(msg);
+    return ok(2);
+}
+
+/// 阻塞消息循环：直到收到 WM_QUIT，返回退出码。
+pub fn run() -> Result<Int, Error> {
+    let platform = platform_problem("window_run");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    let msg = backend::alloc_zero(w::MSG_SIZE);
+    if (msg == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    var exit_code = 0;
+    var running = true;
+    while (running) {
+        let rc = backend::get_message(msg, 0);
+        let code = backend::last_error();
+        if (rc == -1) {
+            backend::free_mem(msg);
+            return err(Error::new(w::win32_failed_message("GetMessageW", code)));
+        }
+        if (rc == 0) {
+            exit_code = w::sign_extend_i32(w::load_ptr(msg, w::MSG_OFF_WPARAM));
+            running = false;
+        } else {
+            backend::translate_message(msg);
+            backend::dispatch_message(msg);
+        }
+    }
+    backend::free_mem(msg);
+    return ok(exit_code);
+}
+
+/// 标准窗体消息循环：持续取消息、翻译、分发，直到收到 WM_QUIT 或目标窗体被销毁，
+/// 返回退出码（用户关闭窗体时为 0）。这是宿主窗体程序的主循环入口。
+pub fn run_until_closed(hwnd: Int) -> Result<Int, Error> {
+    let problem = window_problem(hwnd, "window_loop");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let msg = backend::alloc_zero(w::MSG_SIZE);
+    if (msg == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    var exit_code = 0;
+    var running = true;
+    while (running) {
+        let rc = backend::get_message(msg, 0);
+        let code = backend::last_error();
+        if (rc == -1) {
+            backend::free_mem(msg);
+            return err(Error::new(w::win32_failed_message("GetMessageW", code)));
+        }
+        if (rc == 0) {
+            exit_code = w::sign_extend_i32(w::load_ptr(msg, w::MSG_OFF_WPARAM));
+            running = false;
+        } else {
+            backend::translate_message(msg);
+            backend::dispatch_message(msg);
+            if (!backend::is_window(hwnd)) {
+                running = false;
+            }
+        }
+    }
+    backend::free_mem(msg);
+    return ok(exit_code);
+}
+
+// ---- 消息块（取出后由宿主逐项检查再分发） ----
+
+/// 取一条消息但不翻译/分发；返回消息块句柄（> 0），队列为空/超时返回 0。
+pub fn poll(timeout_ms: Int) -> Result<Int, Error> {
+    let platform = platform_problem("message_poll");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    let block = backend::alloc_zero(w::MSG_BLOCK_SIZE);
+    if (block == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    var found = 0;
+    if (timeout_ms < 0) {
+        let rc = backend::get_message(block, 0);
+        let code = backend::last_error();
+        if (rc == -1) {
+            backend::free_mem(block);
+            return err(Error::new(w::win32_failed_message("GetMessageW", code)));
+        }
+        found = 1;
+    } else {
+        let rc0 = backend::peek_message(block, 0, w::PM_REMOVE);
+        if (rc0 != 0) {
+            found = 1;
+        } else {
+            var waited = 0;
+            while (waited < timeout_ms && found == 0) {
+                backend::sleep_ms(1);
+                waited += 1;
+                let rc1 = backend::peek_message(block, 0, w::PM_REMOVE);
+                if (rc1 != 0) {
+                    found = 1;
+                }
+            }
+        }
+    }
+    if (found == 0) {
+        backend::free_mem(block);
+        return ok(0);
+    }
+    w::store_ptr(block, w::MSG_BLOCK_OFF_STATUS, w::MSG_STATUS_OK);
+    return ok(block);
+}
+
+pub fn message_id(block: Int) -> Int {
+    if (block <= 0) {
+        return 0;
+    }
+    return w::load_u32_le(block, w::MSG_OFF_MESSAGE);
+}
+
+pub fn message_hwnd(block: Int) -> Int {
+    if (block <= 0) {
+        return 0;
+    }
+    return w::load_ptr(block, w::MSG_OFF_HWND);
+}
+
+pub fn message_wparam(block: Int) -> Int {
+    if (block <= 0) {
+        return 0;
+    }
+    return w::load_ptr(block, w::MSG_OFF_WPARAM);
+}
+
+pub fn message_lparam(block: Int) -> Int {
+    if (block <= 0) {
+        return 0;
+    }
+    return w::load_ptr(block, w::MSG_OFF_LPARAM);
+}
+
+pub fn message_status(block: Int) -> Int {
+    if (block <= 0) {
+        return 0;
+    }
+    return w::load_ptr(block, w::MSG_BLOCK_OFF_STATUS);
+}
+
+pub fn message_translate(block: Int) -> Result<Int, Error> {
+    let platform = platform_problem("message_translate");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    if (block <= 0) {
+        return err(Error::new(w::invalid_argument_message("message handle must be positive")));
+    }
+    return ok(backend::translate_message(block));
+}
+
+pub fn message_dispatch(block: Int) -> Result<Int, Error> {
+    let platform = platform_problem("message_dispatch");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    if (block <= 0) {
+        return err(Error::new(w::invalid_argument_message("message handle must be positive")));
+    }
+    return ok(backend::dispatch_message(block));
+}
+
+pub fn message_release(block: Int) -> Unit {
+    if (block > 0) {
+        backend::free_mem(block);
+    }
+    return;
+}
+
+// ---- 标准控件 ----
+
+/// 在父窗体中创建标准控件（button / label / edit / checkbox）。
+pub fn create_control(kind: String, parent: Int, text: String, x: Int, y: Int, width: Int, height: Int, id: Int) -> Result<Int, Error> {
+    let problem = window_problem(parent, "create_control");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let code = w::control_kind_code(&kind);
+    if (code == w::CONTROL_NONE) {
+        return err(Error::new(w::invalid_argument_message("kind must be button, label, edit or checkbox")));
+    }
+    if (width <= 0 || height <= 0) {
+        return err(Error::new(w::invalid_argument_message("width and height must be positive")));
+    }
+    let class_name = w::control_class_name(code);
+    let child_style: Int = w::CHILD_STYLE;
+    let style = child_style + w::control_extra_style(code);
+    let class_buffer = alloc_wide(class_name);
+    if (class_buffer == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let text_buffer = alloc_wide(text);
+    if (text_buffer == 0) {
+        backend::free_mem(class_buffer);
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let instance = backend::module_handle();
+    let hwnd = backend::create_window(0, class_buffer, text_buffer, style, x, y, width, height, parent, id, instance);
+    let last = backend::last_error();
+    backend::free_mem(class_buffer);
+    backend::free_mem(text_buffer);
+    if (hwnd == 0) {
+        return err(Error::new(w::win32_failed_message("CreateWindowExW", last)));
+    }
+    return ok(hwnd);
+}
+
+// ---- 消息框 ----
+
+pub fn message_box(text: String, caption: String, flags: Int) -> Result<Int, Error> {
+    let platform = platform_problem("message_box");
+    if (platform.len() > 0) {
+        return err(Error::new(platform));
+    }
+    let text_buffer = alloc_wide(text);
+    if (text_buffer == 0) {
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let caption_buffer = alloc_wide(caption);
+    if (caption_buffer == 0) {
+        backend::free_mem(text_buffer);
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    let rc = backend::message_box(0, text_buffer, caption_buffer, flags);
+    let code = backend::last_error();
+    backend::free_mem(text_buffer);
+    backend::free_mem(caption_buffer);
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("MessageBoxW", code)));
+    }
+    return ok(rc);
+}
+
+// ---- GDI 绘制 ----
+
+/// 在窗体客户区填充矩形。
+pub fn fill_rect(hwnd: Int, x: Int, y: Int, width: Int, height: Int, color: Int) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "fill_rect");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    if (width <= 0 || height <= 0) {
+        return err(Error::new(w::invalid_argument_message("width and height must be positive")));
+    }
+    let hdc = backend::get_dc(hwnd);
+    if (hdc == 0) {
+        return err(Error::new(w::win32_failed_message("GetDC", backend::last_error())));
+    }
+    let brush = backend::create_solid_brush(color);
+    if (brush == 0) {
+        let brush_code = backend::last_error();
+        backend::release_dc(hwnd, hdc);
+        return err(Error::new(w::win32_failed_message("CreateSolidBrush", brush_code)));
+    }
+    let rect = backend::alloc_zero(w::RECT_SIZE);
+    if (rect == 0) {
+        backend::delete_object(brush);
+        backend::release_dc(hwnd, hdc);
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    w::store_u32_le(rect, w::RECT_OFF_LEFT, x);
+    w::store_u32_le(rect, w::RECT_OFF_TOP, y);
+    w::store_u32_le(rect, w::RECT_OFF_RIGHT, x + width);
+    w::store_u32_le(rect, w::RECT_OFF_BOTTOM, y + height);
+    let rc = backend::fill_rect(hdc, rect, brush);
+    let code = backend::last_error();
+    backend::delete_object(brush);
+    backend::free_mem(rect);
+    backend::release_dc(hwnd, hdc);
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("FillRect", code)));
+    }
+    return ok(());
+}
+
+/// 在窗体客户区绘制一行文本（透明背景）。
+pub fn draw_text(hwnd: Int, x: Int, y: Int, text: String, color: Int) -> Result<Unit, Error> {
+    let problem = window_problem(hwnd, "draw_text");
+    if (problem.len() > 0) {
+        return err(Error::new(problem));
+    }
+    let hdc = backend::get_dc(hwnd);
+    if (hdc == 0) {
+        return err(Error::new(w::win32_failed_message("GetDC", backend::last_error())));
+    }
+    let units = w::utf8_to_utf16(text);
+    let buffer = backend::alloc_zero((units.len() + 1) * 2);
+    if (buffer == 0) {
+        backend::release_dc(hwnd, hdc);
+        return err(Error::new(w::out_of_memory_message()));
+    }
+    w::write_utf16_cstr(buffer, &units);
+    backend::set_text_color(hdc, color);
+    backend::set_bk_mode(hdc, 1);
+    let rc = backend::text_out(hdc, x, y, buffer, units.len());
+    let code = backend::last_error();
+    backend::free_mem(buffer);
+    backend::release_dc(hwnd, hdc);
+    if (rc == 0) {
+        return err(Error::new(w::win32_failed_message("TextOutW", code)));
+    }
+    return ok(());
+}
