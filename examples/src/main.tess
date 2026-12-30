@@ -45,6 +45,66 @@ fn cmd_messagebox() -> Result<Unit, Error> {
     return ok(());
 }
 
+// 提示对话框正文：取编辑框当前文本拼出问候语。
+fn hint_text(edit: Int) -> Result<String, Error> {
+    let name = tess_win32::get_title(edit)?;
+    if (name.len() == 0) {
+        return ok("这是 Tess.Win32 弹出的提示对话框");
+    }
+    return ok(format("你好，{}！\n这是 Tess.Win32 弹出的提示对话框。", name));
+}
+
+// 弹出模态提示对话框（MB_OK | MB_ICONINFORMATION）。
+fn show_hint(edit: Int) -> Result<Unit, Error> {
+    let text = hint_text(edit)?;
+    let caption = "Tess.Win32 提示";
+    let flags = 0x00000040;
+    let code = tess_win32::message_box(&text, &caption, flags)?;
+    if (code == 0) {
+        return err(Error::new("message_box returned a zero code"));
+    }
+    return ok(());
+}
+
+// 窗体消息循环：翻译并分发每条消息，另在「提示」按钮或「显示提示」控件被点击
+// （子控件收到的 WM_LBUTTONUP）时弹出提示对话框；窗体销毁后退出循环。
+fn run_window_with_hints(hwnd: Int, edit: Int, button: Int, check: Int) -> Result<Int, Error> {
+    let wm_quit = tess_win32::message_quit()?;
+    let wm_lbuttonup = 0x0202;
+    var exit_code = 0;
+    var running = true;
+    while (running) {
+        let block = tess_win32::message_poll(-1)?;
+        if (block <= 0) {
+            continue;
+        }
+        let id = tess_win32::message_id(block)?;
+        let target = tess_win32::message_hwnd(block)?;
+        if (id == wm_quit) {
+            exit_code = tess_win32::message_wparam(block)?;
+            tess_win32::message_release(block)?;
+            running = false;
+            continue;
+        }
+        tess_win32::message_translate(block)?;
+        tess_win32::message_dispatch(block)?;
+        var clicked = false;
+        if (id == wm_lbuttonup) {
+            if (target == button || target == check) {
+                clicked = true;
+            }
+        }
+        tess_win32::message_release(block)?;
+        if (clicked) {
+            show_hint(edit)?;
+        }
+        if (!(tess_win32::is_window(hwnd)?)) {
+            running = false;
+        }
+    }
+    return ok(exit_code);
+}
+
 fn cmd_demo() -> Result<Unit, Error> {
     let class_name = "TessWin32ExamplesDemo";
     let atom = tess_win32::register_class(&class_name)?;
@@ -133,7 +193,7 @@ fn cmd_window() -> Result<Unit, Error> {
     let default_text = "Tess.Win32";
     let edit = tess_win32::create_control(&edit_kind, hwnd, &default_text, 20, 48, 240, 26, 402)?;
     let button_kind = "button";
-    let button_text = "确定";
+    let button_text = "提示";
     let button = tess_win32::create_control(&button_kind, hwnd, &button_text, 20, 86, 96, 28, 403)?;
     let check_kind = "checkbox";
     let check_text = "显示提示";
@@ -155,7 +215,7 @@ fn cmd_window() -> Result<Unit, Error> {
     tess_win32::update_window(hwnd)?;
     print("close the window to exit\n");
 
-    let code = tess_win32::window_loop(hwnd)?;
+    let code = run_window_with_hints(hwnd, edit, button, check)?;
     tess_win32::unregister_class(&class_name)?;
     print(format("window closed (code {})\n", code));
     return ok(());
