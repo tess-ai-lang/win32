@@ -7,6 +7,9 @@
 # tessc picks up the project-local tess.toml manifest.
 # Validates that the plugin .tlb referenced by tess.toml exists, then compiles
 # src/main.tess in static plugin mode into <OutputDir>/<package.name>[.exe].
+# On Windows the produced PE32+ image has its subsystem rewritten from console
+# (3) to Windows GUI (2), so double-clicking the executable opens only the
+# window without a console window.
 # Prints the command text of each step before executing it.
 # Any failure aborts the build.
 
@@ -76,6 +79,32 @@ try {
 } finally {
     Show-Step "Pop-Location"
     Pop-Location
+}
+
+if ($env:OS -eq "Windows_NT") {
+    Show-Step "Set PE subsystem to Windows GUI (no console window)"
+    $Bytes = [System.IO.File]::ReadAllBytes($Exe)
+    if ($Bytes.Length -lt 0x40 -or $Bytes[0] -ne 0x4D -or $Bytes[1] -ne 0x5A) {
+        throw "not a PE executable: $Exe"
+    }
+    $PeOffset = [System.BitConverter]::ToInt32($Bytes, 0x3C)
+    if ($PeOffset -lt 0 -or $PeOffset + 24 + 68 + 2 -gt $Bytes.Length) {
+        throw "truncated PE header: $Exe"
+    }
+    if ($Bytes[$PeOffset] -ne 0x50 -or $Bytes[$PeOffset + 1] -ne 0x45 -or $Bytes[$PeOffset + 2] -ne 0x00 -or $Bytes[$PeOffset + 3] -ne 0x00) {
+        throw "missing PE signature: $Exe"
+    }
+    $OptOffset = $PeOffset + 24
+    $Magic = [System.BitConverter]::ToUInt16($Bytes, $OptOffset)
+    if ($Magic -ne 0x20B) {
+        throw ("unsupported PE optional header magic 0x{0:X} in {1}" -f $Magic, $Exe)
+    }
+    $SubsystemOffset = $OptOffset + 68
+    $OldSubsystem = [System.BitConverter]::ToUInt16($Bytes, $SubsystemOffset)
+    $Bytes[$SubsystemOffset] = 0x02
+    $Bytes[$SubsystemOffset + 1] = 0x00
+    [System.IO.File]::WriteAllBytes($Exe, $Bytes)
+    Write-Host ("  subsystem: {0} -> 2 (Windows GUI)" -f $OldSubsystem)
 }
 
 Write-Host "Tess.Win32 examples executable built"

@@ -52,7 +52,7 @@ powershell -File build.ps1                       # 构建 dist/tess.win32.0.1.0.
 powershell -File build.ps1 -Platform posix       # 校验 POSIX 后端可编译（注意会覆盖 dist 产物，随后重建 win）
 tessc run tests/win32_plugin_smoke.tess          # 插件导出层冒烟 → win32 plugin smoke: ok
 powershell -File build.ps1 -OutputDir examples/libs && powershell -File examples/build.ps1
-examples/dist/tess_win32_examples.exe demo       # 示例端到端 → win32: ok
+examples/dist/tess_win32_examples.exe demo       # 示例端到端 → win32: ok（GUI 子系统 exe：PowerShell 不等待，脚本化校验用 cmd /c 或 Start-Process -Wait）
 examples/dist/tess_win32_examples.exe window     # 交互式标准窗体（人工验证，关闭窗口退出）
 tessc fmt --check src tests examples/src
 ```
